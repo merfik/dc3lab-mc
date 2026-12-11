@@ -1,0 +1,16 @@
+# Per-machine overrides and secrets (never commit)
+config.local.sh
+.env
+
+# Runtime state and payload
+.state/
+overlays/*
+keys/*
+logs/*.log
+master/*.qcow2
+
+# Generated / temporary files
+*.tmp
+*.swp
+*.iso
+.DS_Store
