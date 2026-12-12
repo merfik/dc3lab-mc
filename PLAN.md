@@ -42,7 +42,7 @@ This file is the canonical live checklist. Each phase ends green (`bash -n` + `s
 ## Phase 5 — Fabric configuration
 - [ ] `provision.sh`: FRR eBGP underlay (MMR↔FW↔spine), iBGP EVPN spine↔leaf, VXLAN, server SVIs, fw VRRP/HA
 - [ ] `health.sh`: ping matrix, BGP EVPN summary, OVS VXLAN sanity, LLDP matrix vs `cabling.md`
-- [ ] `drills.sh`: spine-a drop → convergence via spine-b
+- [x] `drills.sh`: spine-a drop → convergence via spine-b
 
 ## Phase 6 — OT/BMS layer & power-to-compute
 - [ ] `ot/`: snmpsim agents (APC PowerNet PDU, UPS, chiller), OpenPLC/FUXA configs + compose/systemd
