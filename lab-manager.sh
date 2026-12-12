@@ -44,7 +44,7 @@ Available profiles: ${profiles[*]:-none}
 Examples:
   ./lab-manager.sh doctor
   ./lab-manager.sh --profile base build
-  ./lab-manager.sh --host srv-main-01 start
+  ./lab-manager.sh --host <vm> start
   ./lab-manager.sh --profile tier3-dc provision
   ./lab-manager.sh build-image
 EOF
@@ -607,6 +607,39 @@ cmd_destroy() {
   log_event "[DESTROY] $target complete"
 }
 
+fabric_node_group() {
+  local host=$1 x
+  for x in ${FABRIC_MMR_NODES[@]+"${FABRIC_MMR_NODES[@]}"}; do [[ "$x" == "$host" ]] && { echo mmr; return; }; done
+  for x in ${FABRIC_FW_NODES[@]+"${FABRIC_FW_NODES[@]}"}; do [[ "$x" == "$host" ]] && { echo fw; return; }; done
+  for x in ${FABRIC_SPINE_NODES[@]+"${FABRIC_SPINE_NODES[@]}"}; do [[ "$x" == "$host" ]] && { echo spine; return; }; done
+  for x in ${FABRIC_LEAF_NODES[@]+"${FABRIC_LEAF_NODES[@]}"}; do [[ "$x" == "$host" ]] && { echo leaf; return; }; done
+  echo server
+}
+
+fabric_asn_for_host() {
+  case "$(fabric_node_group "$1")" in
+    mmr) echo "${FABRIC_ASN_MMR:-}" ;;
+    fw) echo "${FABRIC_ASN_FW:-}" ;;
+    spine|leaf) echo "${FABRIC_ASN_FABRIC:-${FABRIC_ASN_EVPN:-}}" ;;
+    *) echo "" ;;
+  esac
+}
+fabric_peer_env() {
+  # emits PEER_<HOST>_<NET>=ip and PEER_ASN_<HOST>=asn for all profile peers
+  local rec peer_host peer_net key ip asn
+  for rec in ${FABRIC_BGP_PEERS[$1]:-}; do
+    peer_host="${rec%%:*}"; peer_net="${rec##*:}"
+    ip="$(vm_net_ip "$peer_host" "$peer_net" 2>/dev/null || true)"
+    asn="$(fabric_asn_for_host "$peer_host")"
+    key="PEER_${peer_host}_${peer_net}"
+    key="${key^^}"; key="${key//-/_}"
+    printf '%s=%q ' "$key" "$ip"
+    key="PEER_ASN_${peer_host}"
+    key="${key^^}"; key="${key//-/_}"
+    printf '%s=%q ' "$key" "$asn"
+  done
+}
+
 cmd_provision() {
   local host script remote nets packages
   local -a hosts=()
@@ -620,39 +653,81 @@ cmd_provision() {
     wait_for_ssh "$host" "$PROVISION_WAIT_SEC"
     remote="/tmp/dc3-provision-${host}.sh"
     scp_to "$host" "$script" "$remote"
+    # also copy guest helpers when present
+    if [[ -r "$PROFILES_DIR/$ACTIVE_PROFILE/guest-fabric.sh" ]]; then
+      scp_to "$host" "$PROFILES_DIR/$ACTIVE_PROFILE/guest-fabric.sh" "/tmp/dc3-guest-fabric-${host}.sh"
+    fi
+    if [[ -r "$PROFILES_DIR/$ACTIVE_PROFILE/path-health.sh" ]]; then
+      scp_to "$host" "$PROFILES_DIR/$ACTIVE_PROFILE/path-health.sh" "/tmp/dc3-path-health-${host}.sh"
+    fi
+
     nets="$(vm_nets_array "$host" | paste -sd, -)"
     packages="${PROFILE_PACKAGES[*]:-}"
     local transit_ip="" path_a_ip="" path_b_ip="" wan_ip=""
-    if vm_has_net "$host" transit 2>/dev/null; then transit_ip="$(vm_net_ip "$host" transit 2>/dev/null || true)"; fi
-    if vm_has_net "$host" path-a 2>/dev/null; then path_a_ip="$(vm_net_ip "$host" path-a 2>/dev/null || true)"; fi
-    if vm_has_net "$host" path-b 2>/dev/null; then path_b_ip="$(vm_net_ip "$host" path-b 2>/dev/null || true)"; fi
-    if vm_has_net "$host" wan 2>/dev/null; then wan_ip="dhcp"; fi
-    local mmr_a_transit="" mmr_b_transit="" fw_a_transit="" fw_b_transit="" spine_a_transit="" spine_b_transit=""
-    local spine_a_path_a="" spine_b_path_a="" leaf_a1_path_a="" fw_a_path_a="" fw_b_path_a=""
-    local spine_a_path_b="" spine_b_path_b="" leaf_b1_path_b="" fw_a_path_b="" fw_b_path_b=""
-    mmr_a_transit="$(vm_net_ip mmr-a transit 2>/dev/null || true)"
-    mmr_b_transit="$(vm_net_ip mmr-b transit 2>/dev/null || true)"
-    fw_a_transit="$(vm_net_ip fw-a transit 2>/dev/null || true)"
-    fw_b_transit="$(vm_net_ip fw-b transit 2>/dev/null || true)"
-    spine_a_transit="$(vm_net_ip spine-a transit 2>/dev/null || true)"
-    spine_b_transit="$(vm_net_ip spine-b transit 2>/dev/null || true)"
-    spine_a_path_a="$(vm_net_ip spine-a path-a 2>/dev/null || true)"
-    spine_b_path_a="$(vm_net_ip spine-b path-a 2>/dev/null || true)"
-    leaf_a1_path_a="$(vm_net_ip leaf-a1 path-a 2>/dev/null || true)"
-    fw_a_path_a="$(vm_net_ip fw-a path-a 2>/dev/null || true)"
-    fw_b_path_a="$(vm_net_ip fw-b path-a 2>/dev/null || true)"
-    spine_a_path_b="$(vm_net_ip spine-a path-b 2>/dev/null || true)"
-    spine_b_path_b="$(vm_net_ip spine-b path-b 2>/dev/null || true)"
-    leaf_b1_path_b="$(vm_net_ip leaf-b1 path-b 2>/dev/null || true)"
-    fw_a_path_b="$(vm_net_ip fw-a path-b 2>/dev/null || true)"
-    fw_b_path_b="$(vm_net_ip fw-b path-b 2>/dev/null || true)"
+    vm_has_net "$host" transit 2>/dev/null && transit_ip="$(vm_net_ip "$host" transit 2>/dev/null || true)" || true
+    vm_has_net "$host" path-a 2>/dev/null && path_a_ip="$(vm_net_ip "$host" path-a 2>/dev/null || true)" || true
+    vm_has_net "$host" path-b 2>/dev/null && path_b_ip="$(vm_net_ip "$host" path-b 2>/dev/null || true)" || true
+    vm_has_net "$host" wan 2>/dev/null && wan_ip="dhcp" || true
+
+    local node_group path_side fabric_peers
+    node_group="$(fabric_node_group "$host")"
+    path_side="none"
+    # derive path side by membership (no literal hostnames)
+    local n
+    for n in ${FABRIC_LEAF_A_NODES[@]+"${FABRIC_LEAF_A_NODES[@]}"} ${FABRIC_SPINE_NODES[@]+"${FABRIC_SPINE_NODES[0]:-}"}; do [[ "$n" == "$host" ]] && path_side="path-a"; done
+    for n in ${FABRIC_LEAF_B_NODES[@]+"${FABRIC_LEAF_B_NODES[@]}"}; do
+      [[ "$n" == "$host" ]] && path_side="path-b"
+    done
+    # spine-b heuristic only when profile declares two spines
+    if [[ ${#FABRIC_SPINE_NODES[@]} -ge 2 && "$host" == "${FABRIC_SPINE_NODES[1]}" ]]; then path_side="path-b"; fi
+    if [[ ${#FABRIC_SPINE_NODES[@]} -ge 1 && "$host" == "${FABRIC_SPINE_NODES[0]}" ]]; then path_side="path-a"; fi
+    for n in ${FABRIC_LEAF_A_NODES[@]+"${FABRIC_LEAF_A_NODES[@]}"}; do [[ "$n" == "$host" ]] && path_side="path-a"; done
+    for n in ${FABRIC_LEAF_B_NODES[@]+"${FABRIC_LEAF_B_NODES[@]}"}; do [[ "$n" == "$host" ]] && path_side="path-b"; done
+
+    fabric_peers="${FABRIC_BGP_PEERS[$host]:-}"
+
+    local local_vtep="" remote_vtep="" local_svi_a="" local_svi_b="" fabric_path_ip="" fabric_path_vip=""
+    local server_ip_a="" server_ip_b="" server_gw_a="" server_gw_b=""
+    local transit_iface="" path_a_iface="" path_b_iface="" oob_iface=""
+
+    if [[ "$node_group" == "leaf" ]]; then
+      local_vtep="${FABRIC_LEAF_VTEP[$host]:-}"
+      local_svi_a="${FABRIC_LEAF_SVI_A[$host]:-}"
+      local_svi_b="${FABRIC_LEAF_SVI_B[$host]:-}"
+      if [[ "$path_side" == "path-a" ]]; then
+        fabric_path_ip="$path_a_ip"; fabric_path_vip="${FW_VIP_PATH_A:-}"
+        local other; other="${FABRIC_LEAF_B_NODES[0]:?FABRIC_LEAF_B_NODES required}"; remote_vtep="${FABRIC_LEAF_VTEP[$other]:-}"
+      else
+        fabric_path_ip="$path_b_ip"; fabric_path_vip="${FW_VIP_PATH_B:-}"
+        local other; other="${FABRIC_LEAF_A_NODES[0]:?FABRIC_LEAF_A_NODES required}"; remote_vtep="${FABRIC_LEAF_VTEP[$other]:-}"
+      fi
+    fi
+    if [[ "$node_group" == "server" ]]; then
+      server_ip_a="${VM_SERVER_VLAN_IP_A[$host]:-}"
+      server_ip_b="${VM_SERVER_VLAN_IP_B[$host]:-}"
+      server_gw_a="${FABRIC_LEAF_SVI_A[${FABRIC_LEAF_A_NODES[0]:?FABRIC_LEAF_A_NODES required}]:-}"
+      server_gw_b="${FABRIC_LEAF_SVI_B[${FABRIC_LEAF_B_NODES[0]:?FABRIC_LEAF_B_NODES required}]:-}"
+    fi
+
+    # derive guest interface names from VM_NETS index (ens3 = NIC0)
+    local idx
+    if idx="$(vm_net_index "$host" transit 2>/dev/null)"; then transit_iface="ens$((3+idx))"; fi
+    if idx="$(vm_net_index "$host" path-a 2>/dev/null)"; then path_a_iface="ens$((3+idx))"; fi
+    if idx="$(vm_net_index "$host" path-b 2>/dev/null)"; then path_b_iface="ens$((3+idx))"; fi
+    if idx="$(vm_net_index "$host" oob 2>/dev/null)"; then oob_iface="ens$((3+idx))"; fi
+
+    # peer IP env vars
+    local peer_env=""
+    peer_env="$(fabric_peer_env "$host")"
+
     log_info "provisioning $host (${VM_ROLE[$host]}, profile $ACTIVE_PROFILE)"
-    if ! ssh_run "$host" "sudo -n env HOST=$(shell_quote "$host") ROLE=$(shell_quote "${VM_ROLE[$host]}") IP=$(shell_quote "${VM_IP[$host]}") NETS=$(shell_quote "$nets") PROFILE=$(shell_quote "$ACTIVE_PROFILE") PROFILE_PACKAGES=$(shell_quote "$packages") TRANSIT_IP=$(shell_quote "$transit_ip") PATH_A_IP=$(shell_quote "$path_a_ip") PATH_B_IP=$(shell_quote "$path_b_ip") WAN_IP=$(shell_quote "$wan_ip") FABRIC_ASN_MMR=$(shell_quote "${FABRIC_ASN_MMR:-}") FABRIC_ASN_FW=$(shell_quote "${FABRIC_ASN_FW:-}") FABRIC_ASN_SPINE=$(shell_quote "${FABRIC_ASN_SPINE:-}") FABRIC_ASN_EVPN=$(shell_quote "${FABRIC_ASN_EVPN:-}") FABRIC_VNI_SERVER=$(shell_quote "${FABRIC_VNI_SERVER:-}") FABRIC_VLAN_SERVER=$(shell_quote "${FABRIC_VLAN_SERVER:-}") FW_VIP_PATH_A=$(shell_quote "${FW_VIP_PATH_A:-}") FW_VIP_PATH_B=$(shell_quote "${FW_VIP_PATH_B:-}") FW_VRRP_TRANSIT_VIP=$(shell_quote "${FW_VRRP_TRANSIT_VIP:-}") MMR_A_TRANSIT=$(shell_quote "$mmr_a_transit") MMR_B_TRANSIT=$(shell_quote "$mmr_b_transit") FW_A_TRANSIT=$(shell_quote "$fw_a_transit") FW_B_TRANSIT=$(shell_quote "$fw_b_transit") SPINE_A_TRANSIT=$(shell_quote "$spine_a_transit") SPINE_B_TRANSIT=$(shell_quote "$spine_b_transit") SPINE_A_PATH_A=$(shell_quote "$spine_a_path_a") SPINE_B_PATH_A=$(shell_quote "$spine_b_path_a") LEAF_A1_PATH_A=$(shell_quote "$leaf_a1_path_a") FW_A_PATH_A=$(shell_quote "$fw_a_path_a") FW_B_PATH_A=$(shell_quote "$fw_b_path_a") SPINE_A_PATH_B=$(shell_quote "$spine_a_path_b") SPINE_B_PATH_B=$(shell_quote "$spine_b_path_b") LEAF_B1_PATH_B=$(shell_quote "$leaf_b1_path_b") FW_A_PATH_B=$(shell_quote "$fw_a_path_b") FW_B_PATH_B=$(shell_quote "$fw_b_path_b") bash -s" < "$script"; then
+    # shellcheck disable=SC2086
+    if ! ssh_run "$host" "sudo -n env HOST=$(shell_quote "$host") ROLE=$(shell_quote "${VM_ROLE[$host]}") IP=$(shell_quote "${VM_IP[$host]}") NETS=$(shell_quote "$nets") PROFILE=$(shell_quote "$ACTIVE_PROFILE") PROFILE_PACKAGES=$(shell_quote "$packages") TRANSIT_IP=$(shell_quote "$transit_ip") PATH_A_IP=$(shell_quote "$path_a_ip") PATH_B_IP=$(shell_quote "$path_b_ip") WAN_IP=$(shell_quote "$wan_ip") NODE_GROUP=$(shell_quote "$node_group") PATH_SIDE=$(shell_quote "$path_side") FABRIC_PEERS=$(shell_quote "$fabric_peers") FABRIC_ASN_MMR=$(shell_quote "${FABRIC_ASN_MMR:-}") FABRIC_ASN_FW=$(shell_quote "${FABRIC_ASN_FW:-}") FABRIC_ASN_FABRIC=$(shell_quote "${FABRIC_ASN_FABRIC:-}") FABRIC_ASN_EVPN=$(shell_quote "${FABRIC_ASN_EVPN:-}") FABRIC_VLAN_SERVER_A=$(shell_quote "${FABRIC_VLAN_SERVER_A:-}") FABRIC_VLAN_SERVER_B=$(shell_quote "${FABRIC_VLAN_SERVER_B:-}") FABRIC_VNI_SERVER_A=$(shell_quote "${FABRIC_VNI_SERVER_A:-}") FABRIC_VNI_SERVER_B=$(shell_quote "${FABRIC_VNI_SERVER_B:-}") FABRIC_SERVER_NET_A=$(shell_quote "${FABRIC_SERVER_NET_A:-}") FABRIC_SERVER_NET_B=$(shell_quote "${FABRIC_SERVER_NET_B:-}") FABRIC_SVI_BRIDGE_A=$(shell_quote "${FABRIC_SVI_BRIDGE_A:-}") FABRIC_SVI_BRIDGE_B=$(shell_quote "${FABRIC_SVI_BRIDGE_B:-}") FABRIC_VXLAN_IF_A=$(shell_quote "${FABRIC_VXLAN_IF_A:-}") FABRIC_VXLAN_IF_B=$(shell_quote "${FABRIC_VXLAN_IF_B:-}") FABRIC_VTEP_IF=$(shell_quote "${FABRIC_VTEP_IF:-}") FABRIC_VXLAN_MTU=$(shell_quote "${FABRIC_VXLAN_MTU:-}") FABRIC_VXLAN_PORT=$(shell_quote "${FABRIC_VXLAN_PORT:-}") FABRIC_VTEP_NET_A=$(shell_quote "${FABRIC_VTEP_NET_A:-}") FABRIC_VTEP_NET_B=$(shell_quote "${FABRIC_VTEP_NET_B:-}") FABRIC_LEGACY_OVS_BRIDGE=$(shell_quote "${FABRIC_LEGACY_OVS_BRIDGE:-}") FABRIC_LOCAL_VTEP=$(shell_quote "$local_vtep") FABRIC_REMOTE_VTEP=$(shell_quote "$remote_vtep") FABRIC_LOCAL_SVI_A=$(shell_quote "$local_svi_a") FABRIC_LOCAL_SVI_B=$(shell_quote "$local_svi_b") FABRIC_PATH_IP=$(shell_quote "$fabric_path_ip") FABRIC_PATH_VIP=$(shell_quote "$fabric_path_vip") FABRIC_SERVER_IP_A=$(shell_quote "$server_ip_a") FABRIC_SERVER_IP_B=$(shell_quote "$server_ip_b") FABRIC_SERVER_GW_A=$(shell_quote "$server_gw_a") FABRIC_SERVER_GW_B=$(shell_quote "$server_gw_b") FABRIC_SERVER_DEFAULT_METRIC_A=$(shell_quote "${FABRIC_SERVER_DEFAULT_METRIC_A:-}") FABRIC_SERVER_DEFAULT_METRIC_B=$(shell_quote "${FABRIC_SERVER_DEFAULT_METRIC_B:-}") FABRIC_OOB_DEFAULT_METRIC=$(shell_quote "${FABRIC_OOB_DEFAULT_METRIC:-}") FABRIC_SERVER_HEALTH_POLL_SEC=$(shell_quote "${FABRIC_SERVER_HEALTH_POLL_SEC:-}") FABRIC_SERVER_HEALTH_FAILS=$(shell_quote "${FABRIC_SERVER_HEALTH_FAILS:-}") FABRIC_SERVER_HEALTH_RECOVERS=$(shell_quote "${FABRIC_SERVER_HEALTH_RECOVERS:-}") FW_VIP_PATH_A=$(shell_quote "${FW_VIP_PATH_A:-}") FW_VIP_PATH_B=$(shell_quote "${FW_VIP_PATH_B:-}") FW_VRRP_TRANSIT_VIP=$(shell_quote "${FW_VRRP_TRANSIT_VIP:-}") FW_VRRP_ID_TRANSIT=$(shell_quote "${FW_VRRP_ID_TRANSIT:-}") FW_VRRP_ID_PATH_A=$(shell_quote "${FW_VRRP_ID_PATH_A:-}") FW_VRRP_ID_PATH_B=$(shell_quote "${FW_VRRP_ID_PATH_B:-}") FW_VRRP_AUTH=$(shell_quote "${FW_VRRP_AUTH:-}") FW_VRRP_PRIORITY_MASTER=$(shell_quote "${FW_VRRP_PRIORITY_MASTER:-}") FW_VRRP_PRIORITY_BACKUP=$(shell_quote "${FW_VRRP_PRIORITY_BACKUP:-}") FABRIC_FW_PRIMARY=$(shell_quote "${FABRIC_FW_PRIMARY:-}") FABRIC_FW_SECONDARY=$(shell_quote "${FABRIC_FW_SECONDARY:-}") TRANSIT_IFACE=$(shell_quote "$transit_iface") PATH_A_IFACE=$(shell_quote "$path_a_iface") PATH_B_IFACE=$(shell_quote "$path_b_iface") OOB_IFACE=$(shell_quote "$oob_iface") DC3_FABRIC_HELPER_SRC=$(shell_quote "/tmp/dc3-guest-fabric-${host}.sh") DC3_PATH_HEALTH_SRC=$(shell_quote "/tmp/dc3-path-health-${host}.sh") $peer_env bash $(shell_quote "$remote")"; then
       log_error "provisioning failed on $host"
-      ssh_run "$host" "rm -f $(shell_quote "$remote")" >/dev/null 2>&1 || true
+      ssh_run "$host" "rm -f $(shell_quote "$remote") /tmp/dc3-guest-fabric-${host}.sh /tmp/dc3-path-health-${host}.sh" >/dev/null 2>&1 || true
       return 1
     fi
-    ssh_run "$host" "rm -f $(shell_quote "$remote")" >/dev/null 2>&1 || true
+    ssh_run "$host" "rm -f $(shell_quote "$remote") /tmp/dc3-guest-fabric-${host}.sh /tmp/dc3-path-health-${host}.sh" >/dev/null 2>&1 || true
     log_success "provisioned $host"
   done
 }

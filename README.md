@@ -32,6 +32,14 @@ Profile config: `profiles/<name>/profile.conf`. Host-local overrides: `config.lo
 
 Air-gap is enforced by scoped nftables table `inet dc3_lab` (drops forwarding between Path A and Path B only).
 
+### Fabric overlay (tier3-dc)
+
+- Server VLANs/VNIs: Path A `110/10110` (`10.130.0.0/24`), Path B `120/10120` (`10.140.0.0/24`).
+- Leaves run Linux-bridge + kernel VXLAN (MTU 1450) with FRR EVPN; spines are route reflectors in iBGP AS `65100`.
+- Firewalls run three VRRP instances (transit `.254`, path A `.254`, path B `.254`) with per-path tracking.
+- Server per-path defaults (100/200) are managed by `dc3-path-health`; OOB DHCP default is re-metriced to 1000.
+- LLDP is off by default: on shared QEMU bridges it proves segment membership, not point-to-point cabling. Opt in with `NET_LLDP_FORWARD=true` in `config.local.sh`; topology is otherwise verified via MAC/NIC-order/bridge checks.
+
 ## BMC / OOB
 
 - IPMI/vbmc: ports `6251+` (per `config.sh` / profile index)

@@ -58,6 +58,11 @@ declare -A NET_DHCP=( [oob]="true" [transit]="false" [path-a]="false" [path-b]="
 declare -A NET_MANAGED=( [oob]="true" [transit]="true" [path-a]="true" [path-b]="true" [wan]="false" )
 NET_ISOLATE="${NET_ISOLATE:-true}"
 NAT_WAN_IF="${NAT_WAN_IF:-}"
+# LLDP is off by default: QEMU/Linux bridges make LLDP a segment-membership
+# signal, not point-to-point cabling proof. Opt-in forwards IEEE LLDP multicast
+# (01:80:c2:00:00:0e) by setting the lab bridge group_fwd_mask bit 0x4000.
+NET_LLDP_FORWARD="${NET_LLDP_FORWARD:-false}"
+NET_LLDP_GROUP_FWD_MASK="${NET_LLDP_GROUP_FWD_MASK:-0x4000}"
 
 # ----------------------------- VM topology ----------------------------------
 # Default roster: minimal two-node verification topology. The full Tier-3
@@ -486,6 +491,20 @@ validate_global() {
   if ! is_uint "${SMOKE_INTERVAL:-}"; then
     printf 'ERROR: SMOKE_INTERVAL must be a non-negative integer\n' >&2; rc=1
   fi
+  case "${NET_LLDP_FORWARD:-false}" in
+    true|false) ;;
+    *) printf 'ERROR: NET_LLDP_FORWARD must be true|false: %s\n' "$NET_LLDP_FORWARD" >&2; rc=1 ;;
+  esac
+  if [[ ! "${NET_LLDP_GROUP_FWD_MASK:-}" =~ ^0x[0-9a-fA-F]+$ ]]; then
+    printf 'ERROR: NET_LLDP_GROUP_FWD_MASK must be hex (0x...): %s\n' "${NET_LLDP_GROUP_FWD_MASK:-}" >&2
+    rc=1
+  else
+    local _mask_dec=$(( NET_LLDP_GROUP_FWD_MASK ))
+    if (( _mask_dec < 0 || _mask_dec > 0xffff )); then
+      printf 'ERROR: NET_LLDP_GROUP_FWD_MASK out of range (0x0000..0xffff): %s\n' "$NET_LLDP_GROUP_FWD_MASK" >&2
+      rc=1
+    fi
+  fi
   [[ -d "$PROFILES_DIR/$ACTIVE_PROFILE" ]] \
     || { printf 'ERROR: active profile directory missing: %s\n' "$PROFILES_DIR/$ACTIVE_PROFILE" >&2; rc=1; }
   return "$rc"
@@ -500,6 +519,9 @@ config_validate() {
   validate_per_network_addresses || rc=1
   validate_vm_net_ip_overrides || rc=1
   validate_global || rc=1
+  if [[ "$rc" -eq 0 ]] && declare -F profile_config_validate >/dev/null 2>&1; then
+    profile_config_validate || rc=1
+  fi
   if [[ "$rc" -eq 0 ]]; then
     printf 'Configuration OK: %d VMs, %d networks, profile=%s\n' \
       "${#VM_LIST[@]}" "${#NET_LIST[@]}" "$ACTIVE_PROFILE"

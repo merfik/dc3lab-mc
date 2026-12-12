@@ -44,12 +44,12 @@ This file is the canonical live checklist. Each phase ends green (`bash -n` + `s
 - [x] `health.sh`: BGP/EVPN summary + OVS VXLAN + feasible ping matrix; LLDP best-effort
 - [x] `drills.sh`: spine-a drop → convergence via spine-b (verified `drill_rc=0`, full smoke green)
 
-### Phase 5+ backlog (not claimed complete)
-- [ ] Server SVIs on leaves + full EVPN/VXLAN dataplane (currently control-plane/minimal VXLAN scaffolding)
-- [ ] Verified iBGP EVPN overlay mode vs current eBGP spine-leaf + EVPN address-family baseline
-- [ ] Full per-path fw-a/fw-b VRRP/HA beyond transit VIP baseline
-- [ ] Strict LLDP matrix vs `cabling.md` (QEMU LLDP neighbors not exposed in current lab)
-- [ ] Full MMR↔server ping matrix via Path A/B + server SVIs
+### Phase 5+ backlog (complete; see `PLAN-PHASE5-PLUS.md`)
+- [x] Server SVIs on leaves + full EVPN/VXLAN dataplane (Linux bridge + kernel VXLAN, MTU 1450, EVPN Type-2/3)
+- [x] Verified iBGP EVPN overlay: single fabric AS 65100 with spines as route reflectors (deviation from PLAN01 documented)
+- [x] Full per-path fw-a/fw-b VRRP/HA beyond transit VIP (3 tracked keepalived instances, path VIPs `.254`)
+- [x] LLDP: honest QEMU shared-bridge limitation documented; default off with MAC/bridge topology verification, scoped `group_fwd_mask` opt-in
+- [x] Full MMR↔server ping matrix via Path A/B + server SVIs (strict drills: spine, FW, path-A access, FW path-A failovers)
 
 ## Phase 6 — OT/BMS layer & power-to-compute
 - [x] `ot/power-daemon.py` offline policy: complete breaker truth table in `SPEC.md`; UNKNOWN fail-safe; single-feed N+1; dual-feed `srv-main-*` fencing

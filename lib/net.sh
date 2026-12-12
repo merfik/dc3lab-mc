@@ -243,6 +243,7 @@ net_setup() {
   if is_true "${NET_ISOLATE:-false}"; then
     net_apply_isolation
   fi
+  net_apply_lldp_forward
   log_event "[NET] libvirt networks ready: ${NET_LIST[*]}"
 }
 
@@ -262,6 +263,7 @@ net_teardown() {
       fi
     done
   fi
+  net_clear_lldp_forward || true
   if command -v nft >/dev/null 2>&1 && run_root nft list table inet "$NFT_TABLE" >/dev/null 2>&1; then
     run_root nft delete table inet "$NFT_TABLE"
   fi
@@ -288,6 +290,52 @@ net_status() {
     printf '\n== inet %s ==\n' "$NFT_TABLE"
     run_root nft list table inet "$NFT_TABLE"
   fi
+}
+
+# ----------------------------- LLDP opt-in ----------------------------------
+# Default off: Linux bridges consume IEEE LLDP (01:80:c2:00:00:0e). Enabling
+# forwarding makes LLDP a segment-membership signal, NOT point-to-point proof.
+net_managed_bridges() {
+  local net
+  for net in "${NET_LIST[@]}"; do
+    net_is_managed "$net" || continue
+    [[ -n "${NET_BRIDGE[$net]:-}" ]] || continue
+    printf '%s\n' "${NET_BRIDGE[$net]}"
+  done
+}
+
+net_lldp_mask_planned() {
+  # Pure helper for tests/planning: lists managed bridges that would be touched.
+  net_managed_bridges
+}
+
+net_apply_lldp_forward() {
+  is_true "${NET_LLDP_FORWARD:-false}" || return 0
+  local bridge mask path
+  mask="${NET_LLDP_GROUP_FWD_MASK:-0x4000}"
+  while IFS= read -r bridge; do
+    [[ -n "$bridge" ]] || continue
+    path="/sys/class/net/${bridge}/bridge/group_fwd_mask"
+    if [[ ! -e "$path" ]]; then
+      log_warn "bridge $bridge has no group_fwd_mask; skipping LLDP opt-in"
+      continue
+    fi
+    if run_root sh -c "printf '%s\n' \"\$1\" > \"\$2\"" _ "$mask" "$path"; then
+      log_event "[NET] LLDP forward mask $mask applied to $bridge"
+    else
+      log_warn "failed to set LLDP group_fwd_mask on $bridge"
+    fi
+  done < <(net_lldp_mask_planned)
+}
+
+net_clear_lldp_forward() {
+  local bridge path
+  while IFS= read -r bridge; do
+    [[ -n "$bridge" ]] || continue
+    path="/sys/class/net/${bridge}/bridge/group_fwd_mask"
+    [[ -e "$path" ]] || continue
+    run_root sh -c "printf '0x0\n' > \"\$1\"" _ "$path" >/dev/null 2>&1 || true
+  done < <(net_lldp_mask_planned)
 }
 
 # --------------------------- Scoped nft isolation ---------------------------

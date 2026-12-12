@@ -42,13 +42,15 @@ Commands:
   net-lag <host> <ms> [jitter_ms] [--net <net>]   Add netem delay to a VM NIC
   net-loss <host> <percent> [--net <net>]          Add netem packet loss
   net-drop <host> [--net <net>]                    Drop 100% (default: fabric/workload)
+  link-down <host> [--net <net>]                   Force guest NIC link down (domif-setlink)
+  link-up <host> [--net <net>]                     Restore guest NIC link (domif-setlink)
   partition <netA> <netB>                          Drop traffic between two bridges
   disk-slow <host> <read_iops> <write_iops>        Throttle VM disk via blkdeviotune
   power-cut <host> [--driver vbmc|sushy|virsh]     Immediate hard power off
   bmc-reset <host> [--driver vbmc|sushy]           Out-of-band hard reset
   boot-dev <host> <disk|pxe|cdrom> [--driver ...]  Set next boot device out-of-band
-  path-failure <a|b>                               Partition path-a or path-b from transit (simulates fabric loss)
-  fw-failover                                      Power-cut fw-a (HA failover drill)
+  path-failure <a|b>                               Link-down the path leaf uplink (guest-visible)
+  fw-failover                                      Power-cut the primary firewall (HA failover drill)
   power-loss <a|b>                                 Simulate breaker/power loss for path servers via BMC
   status                                          Show active faults and BMC state
   reset                                           Remove all lab faults/limits
@@ -253,6 +255,37 @@ cmd_disk_slow() {
   log_event "[FAULT][$host] disk-slow read=${read_iops}iops write=${write_iops}iops on $VM_DISK_TARGET"
 }
 
+link_set() {
+  local host=$1 net=$2 state=$3 mac
+  vm_require "$host"
+  net_in_list "$net" || die "unknown network: $net"
+  vm_has_net "$host" "$net" || die "$host is not attached to $net"
+  domain_exists "$host" || die "libvirt domain not defined: $host"
+  mac="$(mac_for "$host" "$(vm_net_index "$host" "$net")")"
+  if [[ "$DRY_RUN" == "true" ]]; then
+    log_info "[DRY-RUN] Would execute: virsh --connect $VIRSH_URI domif-setlink $host $mac $state"
+    return 0
+  fi
+  "$VIRSH_BIN" --connect "$VIRSH_URI" domif-setlink "$host" "$mac" "$state" >/dev/null
+  log_event "[FAULT][$host] link-$state $net ($mac)"
+}
+
+cmd_link_down() {
+  local host net
+  require_arg 0 host
+  host=${ARGS[0]}
+  net="$(resolve_net "$host" "${NET_OPT:-}" impair)"
+  link_set "$host" "$net" down
+}
+
+cmd_link_up() {
+  local host net
+  require_arg 0 host
+  host=${ARGS[0]}
+  net="$(resolve_net "$host" "${NET_OPT:-}" impair)"
+  link_set "$host" "$net" up
+}
+
 validate_driver() {
   local driver=${1:-} allowed=$2
   [[ -n "$driver" ]] || return 0
@@ -317,13 +350,18 @@ cmd_boot_dev() {
 }
 
 cmd_path_failure() {
-  local side=${ARGS[0]:-}
+  local side=${ARGS[0]:-} leaf=""
   case "$side" in
-    a|A) cmd_partition_dispatch path-a transit ;;
-    b|B) cmd_partition_dispatch path-b transit ;;
+    a|A) leaf="${FABRIC_LEAF_A_NODES[0]:-}" ;;
+    b|B) leaf="${FABRIC_LEAF_B_NODES[0]:-}" ;;
     *) die "path-failure requires a|b" ;;
   esac
-  log_event "[FAULT] path-failure path-$side simulated (partition vs transit)"
+  [[ -n "$leaf" ]] || die "path-failure: no leaf node defined for side $side"
+  # Link-level cut on the leaf uplink (real guest-visible failure).
+  ARGS=("$leaf")
+  NET_OPT="path-${side,,}"
+  cmd_link_down
+  log_event "[FAULT] path-failure path-$side simulated (leaf uplink link-down: $leaf)"
 }
 
 cmd_partition_dispatch() {
@@ -332,7 +370,8 @@ cmd_partition_dispatch() {
 }
 
 cmd_fw_failover() {
-  local target=fw-a
+  local target="${FABRIC_FW_PRIMARY:-${FABRIC_FW_NODES[0]:-}}"
+  [[ -n "$target" ]] || die "fw-failover: FABRIC_FW_PRIMARY/FABRIC_FW_NODES not defined"
   vm_require "$target"
   log_info "simulating FW failover by power-cutting $target"
   ARGS=("$target")
@@ -341,19 +380,23 @@ cmd_fw_failover() {
 }
 
 cmd_power_loss() {
-  local side=${ARGS[0]:-} host driver
+  local side=${ARGS[0]:-} host driver ref_host=""
   case "$side" in
     a|A) ;;
     b|B) ;;
     *) die "power-loss requires a|b" ;;
   esac
-  driver="${DRIVER_OPT:-$(bmc_primary_driver srv-main-01 2>/dev/null || echo virsh)}"
-  for host in "${VM_LIST[@]}"; do
-    [[ "$host" == srv-* || "$host" == bms-node-* ]] || continue
-    if [[ "$side" == "a" ]] && vm_has_net "$host" path-a && ! vm_has_net "$host" path-b; then
+  for host in ${FABRIC_SERVER_NODES[@]+"${FABRIC_SERVER_NODES[@]}"} "${VM_LIST[@]}"; do
+    [[ "${VM_ROLE[$host]:-}" == "node" ]] || continue
+    ref_host="$host"; break
+  done
+  driver="${DRIVER_OPT:-$(bmc_primary_driver "${ref_host:-${VM_LIST[0]}}" 2>/dev/null || echo virsh)}"
+  for host in ${FABRIC_SERVER_NODES[@]+"${FABRIC_SERVER_NODES[@]}"} "${VM_LIST[@]}"; do
+    [[ "${VM_ROLE[$host]:-}" == "node" ]] || continue
+    if [[ "$side" == "a" || "$side" == "A" ]] && vm_has_net "$host" path-a && ! vm_has_net "$host" path-b; then
       ARGS=("$host"); DRIVER_OPT="$driver"; cmd_power_cut || true
     fi
-    if [[ "$side" == "b" ]] && vm_has_net "$host" path-b && ! vm_has_net "$host" path-a; then
+    if [[ "$side" == "b" || "$side" == "B" ]] && vm_has_net "$host" path-b && ! vm_has_net "$host" path-a; then
       ARGS=("$host"); DRIVER_OPT="$driver"; cmd_power_cut || true
     fi
   done
@@ -438,6 +481,12 @@ cmd_reset() {
       if command -v tc >/dev/null 2>&1; then
         run_root tc qdisc del dev "$iface" root 2>/dev/null || true
       fi
+      # restore guest-visible link state (safe if already up)
+      local mac=""
+      mac="$(mac_for "$host" "$(vm_net_index "$host" "$net")" 2>/dev/null || true)"
+      if [[ -n "$mac" ]] && domain_exists "$host"; then
+        "$VIRSH_BIN" --connect "$VIRSH_URI" domif-setlink "$host" "$mac" up >/dev/null 2>&1 || true
+      fi
     done < <(vm_nets_array "$host")
     if domain_is_running "$host"; then
       "$VIRSH_BIN" --connect "$VIRSH_URI" blkdeviotune "$host" "$VM_DISK_TARGET" \
@@ -473,6 +522,8 @@ case "$COMMAND" in
   net-lag)      cmd_net_lag ;;
   net-loss)     cmd_net_loss ;;
   net-drop)     cmd_net_drop ;;
+  link-down)    cmd_link_down ;;
+  link-up)      cmd_link_up ;;
   partition)    cmd_partition ;;
   disk-slow)    cmd_disk_slow ;;
   power-cut)    cmd_power_cut ;;
