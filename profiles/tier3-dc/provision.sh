@@ -125,47 +125,45 @@ FRR
         add_neighbor "${FW_A_TRANSIT:-}" "${FABRIC_ASN_FW:-65002}" fw-a
         add_neighbor "${FW_B_TRANSIT:-}" "${FABRIC_ASN_FW:-65002}" fw-b
         add_neighbor "${LEAF_A1_PATH_A:-}" "${FABRIC_ASN_EVPN:-65100}" leaf-a1-path-a
-        cat <<'EOF'
- !
- address-family l2vpn evpn
-  neighbor 10.30.0.27 activate
- exit-address-family
-EOF
+        add_neighbor "${LEAF_B1_PATH_B:-}" "${FABRIC_ASN_EVPN:-65100}" leaf-b1-path-b
+        if [[ -n "${LEAF_A1_PATH_A:-}${LEAF_B1_PATH_B:-}" ]]; then
+          printf ' !\n address-family l2vpn evpn\n'
+          [[ -n "${LEAF_A1_PATH_A:-}" ]] && printf '  neighbor %s activate\n' "${LEAF_A1_PATH_A}"
+          [[ -n "${LEAF_B1_PATH_B:-}" ]] && printf '  neighbor %s activate\n' "${LEAF_B1_PATH_B}"
+          printf ' exit-address-family\n'
+        fi
         ;;
       spine-b)
         add_neighbor "${FW_A_TRANSIT:-}" "${FABRIC_ASN_FW:-65002}" fw-a
         add_neighbor "${FW_B_TRANSIT:-}" "${FABRIC_ASN_FW:-65002}" fw-b
+        add_neighbor "${LEAF_A1_PATH_A:-}" "${FABRIC_ASN_EVPN:-65100}" leaf-a1-path-a
         add_neighbor "${LEAF_B1_PATH_B:-}" "${FABRIC_ASN_EVPN:-65100}" leaf-b1-path-b
-        cat <<'EOF'
- !
- address-family l2vpn evpn
-  neighbor 10.40.0.28 activate
- exit-address-family
-EOF
+        if [[ -n "${LEAF_A1_PATH_A:-}${LEAF_B1_PATH_B:-}" ]]; then
+          printf ' !\n address-family l2vpn evpn\n'
+          [[ -n "${LEAF_A1_PATH_A:-}" ]] && printf '  neighbor %s activate\n' "${LEAF_A1_PATH_A}"
+          [[ -n "${LEAF_B1_PATH_B:-}" ]] && printf '  neighbor %s activate\n' "${LEAF_B1_PATH_B}"
+          printf ' exit-address-family\n'
+        fi
         ;;
       leaf-a1)
         add_neighbor "${SPINE_A_PATH_A:-}" "${FABRIC_ASN_SPINE:-65003}" spine-a
         add_neighbor "${SPINE_B_PATH_A:-}" "${FABRIC_ASN_SPINE:-65003}" spine-b
-        cat <<'EOF'
- !
- address-family l2vpn evpn
-  neighbor 10.30.0.25 activate
-  neighbor 10.30.0.26 activate
-  advertise-all-vni
- exit-address-family
-EOF
+        if [[ -n "${SPINE_A_PATH_A:-}${SPINE_B_PATH_A:-}" ]]; then
+          printf ' !\n address-family l2vpn evpn\n'
+          [[ -n "${SPINE_A_PATH_A:-}" ]] && printf '  neighbor %s activate\n' "${SPINE_A_PATH_A}"
+          [[ -n "${SPINE_B_PATH_A:-}" ]] && printf '  neighbor %s activate\n' "${SPINE_B_PATH_A}"
+          printf '  advertise-all-vni\n exit-address-family\n'
+        fi
         ;;
       leaf-b1)
         add_neighbor "${SPINE_A_PATH_B:-}" "${FABRIC_ASN_SPINE:-65003}" spine-a
         add_neighbor "${SPINE_B_PATH_B:-}" "${FABRIC_ASN_SPINE:-65003}" spine-b
-        cat <<'EOF'
- !
- address-family l2vpn evpn
-  neighbor 10.40.0.25 activate
-  neighbor 10.40.0.26 activate
-  advertise-all-vni
- exit-address-family
-EOF
+        if [[ -n "${SPINE_A_PATH_B:-}${SPINE_B_PATH_B:-}" ]]; then
+          printf ' !\n address-family l2vpn evpn\n'
+          [[ -n "${SPINE_A_PATH_B:-}" ]] && printf '  neighbor %s activate\n' "${SPINE_A_PATH_B}"
+          [[ -n "${SPINE_B_PATH_B:-}" ]] && printf '  neighbor %s activate\n' "${SPINE_B_PATH_B}"
+          printf '  advertise-all-vni\n exit-address-family\n'
+        fi
         ;;
     esac
     cat <<'FRR'
@@ -213,13 +211,16 @@ write_ovs() {
       ovs-vsctl --may-exist add-br br-dc3 || true
       ;;
   esac
+  # Minimal VXLAN presence/config (not a full EVPN dataplane): local VTEPs only.
+  # Keep key/remote derived from config/env; do not hardcode host-specific IPs.
   case "$HOST" in
     leaf-a1)
-      # VXLAN endpoint on path-a side (local demo; remote leaf-b1 is air-gapped by design)
-      ovs-vsctl --may-exist add-port br-dc3 vx-srv -- set interface vx-srv type=vxlan options:local_ip="${PATH_A_IP:-10.30.0.27}" options:remote_ip="${SPINE_A_PATH_A:-10.30.0.25}" options:key="${FABRIC_VNI_SERVER:-10100}" options:dst_port=4789 || true
+      [[ -n "${PATH_A_IP:-}" && -n "${SPINE_A_PATH_A:-}" ]] || return 0
+      ovs-vsctl --may-exist add-port br-dc3 vx-srv -- set interface vx-srv type=vxlan options:local_ip="${PATH_A_IP}" options:remote_ip="${SPINE_A_PATH_A}" options:key="${FABRIC_VNI_SERVER:-10100}" options:dst_port=4789 || true
       ;;
     leaf-b1)
-      ovs-vsctl --may-exist add-port br-dc3 vx-srv -- set interface vx-srv type=vxlan options:local_ip="${PATH_B_IP:-10.40.0.28}" options:remote_ip="${SPINE_B_PATH_B:-10.40.0.26}" options:key="${FABRIC_VNI_SERVER:-10100}" options:dst_port=4789 || true
+      [[ -n "${PATH_B_IP:-}" && -n "${SPINE_B_PATH_B:-}" ]] || return 0
+      ovs-vsctl --may-exist add-port br-dc3 vx-srv -- set interface vx-srv type=vxlan options:local_ip="${PATH_B_IP}" options:remote_ip="${SPINE_B_PATH_B}" options:key="${FABRIC_VNI_SERVER:-10100}" options:dst_port=4789 || true
       ;;
   esac
 }
