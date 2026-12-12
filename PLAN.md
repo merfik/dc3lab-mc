@@ -32,9 +32,9 @@ Each phase ends green (`bash -n` + `shellcheck -x` + `tests/run.sh`) before the 
 - [x] Bridge/CIDR + air-gap assertions in `tests/run.sh` (live `nft -f` apply/list/delete verified on host)
 
 ## Phase 3 — Images & vendor slots
-- [ ] `build-image`: `images/master-net.qcow2` (Debian base + frr, frr-pythontools, openvswitch-switch, lldpd) via throwaway cloud-init boot
-- [ ] Vendor slot warnings in `doctor`/`build` (warn + expected path, never fail)
-- [ ] Relative backing verified for all overlays
+- [x] `build-image`: offline NBD+chroot bake of `images/master-debian.qcow2` (cloud-init) + `images/master-net.qcow2` (frr/frr-pythontools/openvswitch-switch/lldpd; bgpd=yes). Base image ships NO cloud-init and a dangling resolv.conf symlink, so the planned throwaway boot cannot work; the bake replaces `/etc/resolv.conf` and enables cloud-init.target, verified inside the baked image
+- [x] Vendor slot warnings in `doctor`/`build` (warn + expected path, `VM_IMAGE_FALLBACK` honored)
+- [ ] Relative backing verified for all overlays (checked at Phase 4 build/start)
 
 ## Phase 4 — Node roster & lifecycle
 - [ ] `profiles/tier3-dc/profile.conf`: 12-node roster (§4.3 of plan)

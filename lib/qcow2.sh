@@ -228,12 +228,24 @@ list_overlays() {
 }
 
 # Helper: connect NBD, mount partition, run callback, cleanup. The callback
-# receives the mount point as its only argument.
+# receives the mount point as its only argument. Cleanup runs inline on both
+# the success and failure paths while the function frame (and its locals) is
+# still alive; the EXIT trap is only a safety net for hard exits mid-flight.
 with_nbd_mount() {
   local overlay=$1 callback=$2
-  local nbd="" mnt connected=0 mounted=0
+  local nbd="" mnt connected=0 mounted=0 cleaned=0 rc=0
   mnt="$STATE_DIR/mnt-$(basename "$overlay")"
   require_cmd qemu-nbd || return 1
+
+  # shellcheck disable=SC2329  # invoked via trap or inline below
+  cleanup_nbd() {
+    (( cleaned == 1 )) && return 0
+    cleaned=1
+    if [[ "$mounted" -eq 1 ]]; then run_root umount "$mnt" 2>/dev/null || true; fi
+    if [[ "$connected" -eq 1 ]]; then run_root qemu-nbd --disconnect "$nbd" >/dev/null 2>&1 || true; fi
+    run_root rmdir "$mnt" 2>/dev/null || true
+  }
+  trap 'cleanup_nbd' EXIT INT TERM
 
   if [[ ! -e /dev/nbd0 ]]; then
     run_root modprobe nbd max_part=16 2>/dev/null || true
@@ -244,19 +256,9 @@ with_nbd_mount() {
   done
   if [[ -z "$nbd" ]]; then
     log_error "no free nbd device for overlay preparation"
+    trap - EXIT INT TERM
     return 1
   fi
-
-  # shellcheck disable=SC2329  # invoked by the EXIT trap below
-  cleanup_nbd() {
-    local rc=$?
-    trap - EXIT
-    if [[ "$mounted" -eq 1 ]]; then run_root umount "$mnt" 2>/dev/null || true; fi
-    if [[ "$connected" -eq 1 ]]; then run_root qemu-nbd --disconnect "$nbd" >/dev/null 2>&1 || true; fi
-    run_root rmdir "$mnt" 2>/dev/null || true
-    return "$rc"
-  }
-  trap cleanup_nbd EXIT
 
   run_root qemu-nbd --connect="$nbd" "$overlay"
   connected=1
@@ -266,12 +268,17 @@ with_nbd_mount() {
   done
   if [[ ! -b "${nbd}p1" ]]; then
     log_error "root partition not detected on $nbd"
+    trap - EXIT INT TERM
+    cleanup_nbd
     return 1
   fi
   run_root mkdir -p "$mnt"
   run_root mount "${nbd}p1" "$mnt"
   mounted=1
-  "$callback" "$mnt"
+  "$callback" "$mnt" || rc=$?
+  trap - EXIT INT TERM
+  cleanup_nbd
+  return "$rc"
 }
 
 # Enable cloud-init in a stopped overlay (never in the base image). The Debian
@@ -304,4 +311,52 @@ enable_cloud_init_in_overlay() {
   fi
   enable_cloud_init_in_path "$overlay"
   log_event "[QCOW2] cloud-init enabled in overlay: $host"
+}
+
+# Run a command inside an offline overlay root filesystem via NBD + chroot.
+# Used to bake base images without booting a guest. The callback command runs
+# with /proc, /sys, /dev bound and the host resolver copied in.
+chroot_run() {
+  local overlay=$1 cmd=$2
+  [[ -f "$overlay" ]] || { log_error "overlay missing: $overlay"; return 1; }
+
+  # shellcheck disable=SC2329  # invoked by with_nbd_mount
+  _chroot_callback() {
+    local mnt=$1
+    local policy="$mnt/usr/sbin/policy-rc.d"
+    run_root mount --bind /proc "$mnt/proc"
+    run_root mount --bind /sys "$mnt/sys"
+    run_root mount --bind /dev "$mnt/dev"
+    printf '%s\n' "exit 101" | run_root tee "$policy" >/dev/null
+    # The image ships /etc/resolv.conf as a symlink into the volatile /run
+    # tree, which is empty offline; replace it with a real file.
+    run_root rm -f "$mnt/etc/resolv.conf"
+    if [[ -r /etc/resolv.conf ]]; then
+      cat /etc/resolv.conf | run_root tee "$mnt/etc/resolv.conf" >/dev/null
+    fi
+    local rc=0
+    run_root chroot "$mnt" /usr/bin/env -i \
+      HOME=/root TERM="${TERM:-dumb}" \
+      PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+      DEBIAN_FRONTEND=noninteractive \
+      bash -eo pipefail -c "$cmd" || rc=$?
+    run_root rm -f "$policy"
+    run_root umount "$mnt/dev" 2>/dev/null || true
+    run_root umount "$mnt/sys" 2>/dev/null || true
+    run_root umount "$mnt/proc" 2>/dev/null || true
+    return "$rc"
+  }
+  local rc=0
+  with_nbd_mount "$overlay" _chroot_callback || rc=$?
+  return "$rc"
+}
+
+# Configure cloud-init inside an offline root filesystem (bake step).
+cloud_init_configure_cmd() {
+  cat <<'CMD'
+mkdir -p /etc/cloud/cloud.cfg.d /etc/systemd/system/multi-user.target.wants
+printf 'datasource_list: [ NoCloud, None ]\n' > /etc/cloud/cloud.cfg.d/99-dc3-lab.cfg
+systemctl enable cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service >/dev/null 2>&1 || true
+ln -sfn /usr/lib/systemd/system/cloud-init.target /etc/systemd/system/multi-user.target.wants/cloud-init.target
+CMD
 }

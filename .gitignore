@@ -8,6 +8,8 @@ overlays/*
 keys/*
 logs/*.log
 master/*.qcow2
+images/*.qcow2
+*.iso
 
 # Generated / temporary files
 *.tmp

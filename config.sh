@@ -125,8 +125,11 @@ OOB_CONSOLE_TYPE="${OOB_CONSOLE_TYPE:-ser2net}"    # ser2net | socat
 # ------------------------------- QEMU/libvirt -------------------------------
 # Default backing image for hosts that do not override VM_IMAGE. Names without
 # a slash resolve inside IMAGES_DIR; names with a slash are relative to
-# LAB_ROOT (for example master/master.qcow2).
-MASTER_IMAGE="${MASTER_IMAGE:-master/master.qcow2}"
+# LAB_ROOT (for example master/master.qcow2). The immutable upstream base is
+# BUILD_IMAGE_SOURCE; images/master-debian.qcow2 and master-net.qcow2 are
+# baked from it by 'build-image' and must be treated as read-only.
+MASTER_IMAGE="${MASTER_IMAGE:-master-debian.qcow2}"
+BUILD_IMAGE_SOURCE="${BUILD_IMAGE_SOURCE:-master/master.qcow2}"
 QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
 QEMU_MACHINE="${QEMU_MACHINE:-q35}"
 VIRSH_BIN="${VIRSH_BIN:-virsh}"
@@ -136,9 +139,6 @@ VM_DISK_BUS="${VM_DISK_BUS:-virtio}"
 VM_DISK_TARGET="${VM_DISK_TARGET:-vda}"
 VM_NIC_MODEL_LIBVIRT="${VM_NIC_MODEL_LIBVIRT:-virtio}"
 VM_SEED_VOLID="${VM_SEED_VOLID:-cidata}"
-# Throwaway domain used by 'build-image' to bake the network appliance base.
-BUILD_IMAGE_DOMAIN="${BUILD_IMAGE_DOMAIN:-dc3-image-build}"
-BUILD_IMAGE_TIMEOUT_SEC="${BUILD_IMAGE_TIMEOUT_SEC:-1200}"
 OVMF_CODE="${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"
 OVMF_VARS="${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}"
 
@@ -164,7 +164,7 @@ CAPACITY_MIN_CPU="${CAPACITY_MIN_CPU:-4}"
 CAPACITY_MIN_RAM_MB="${CAPACITY_MIN_RAM_MB:-12288}"
 
 # ------------------------------- SSH / guest --------------------------------
-SSH_USER="${SSH_USER:-debian}"
+SSH_USER="${SSH_USER:-dev}"
 SSH_KEY_TYPE="${SSH_KEY_TYPE:-rsa}"
 SSH_KEY_BITS="${SSH_KEY_BITS:-4096}"
 SSH_CONNECT_TIMEOUT="${SSH_CONNECT_TIMEOUT:-3}"

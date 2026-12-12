@@ -296,125 +296,58 @@ create_seed_iso() {
 }
 
 # ------------------------------- build-image --------------------------------
-# Bake images/master-net.qcow2: the Debian base + FRR + Open vSwitch + lldpd,
-# via a throwaway cloud-init boot on the libvirt default NAT network. The
-# source base image is never modified.
+# Offline bake (NBD + chroot, no guest boot). Produces, from the immutable
+# upstream base ($BUILD_IMAGE_SOURCE):
+#   images/master-debian.qcow2  — Debian + cloud-init (all nodes)
+#   images/master-net.qcow2     — + FRR, frr-pythontools, Open vSwitch, lldpd
+# The upstream image is never written to; bake overlays are disposable.
 cmd_build_image() {
-  local build_dir overlay seed_dir master out_name="master-net.qcow2"
-  local xml uuid existed=false waited=0 user_data
-  master="$LAB_ROOT/$MASTER_IMAGE"
-  [[ -r "$master" ]] || { log_error "Debian base image missing: $master"; return 1; }
-  require_cmd virt-install || true
-  require_cmd "$VIRSH_BIN"
+  local build_dir overlay master out_debian="master-debian.qcow2" out_net="master-net.qcow2"
+  master="$(image_path_for_name "$BUILD_IMAGE_SOURCE")"
+  [[ -r "$master" ]] || { log_error "upstream base image missing: $master"; return 1; }
 
   build_dir="$STATE_DIR/image-build"
-  overlay="$build_dir/master-net-build.qcow2"
-  seed_dir="$build_dir/seed"
   rm -rf "$build_dir"
-  mkdir -p "$build_dir" "$seed_dir" "$IMAGES_DIR"
+  mkdir -p "$build_dir" "$IMAGES_DIR"
 
-  if domain_exists "$BUILD_IMAGE_DOMAIN"; then
-    existed=true
-    if domain_is_running "$BUILD_IMAGE_DOMAIN"; then
-      "$VIRSH_BIN" --connect "$VIRSH_URI" destroy "$BUILD_IMAGE_DOMAIN" >/dev/null 2>&1 || true
-    fi
-    "$VIRSH_BIN" --connect "$VIRSH_URI" undefine "$BUILD_IMAGE_DOMAIN" >/dev/null 2>&1 || true
-  fi
+  local ci_cmd net_cmd
+  ci_cmd="$(cloud_init_configure_cmd)
+apt-get update -qq || apt-get update
+apt-get install -y --no-install-recommends cloud-init
+$(cloud_init_configure_cmd)"
 
-  log_info "creating throwaway overlay from $(basename "$master")"
+  net_cmd="$(cloud_init_configure_cmd)
+apt-get update -qq || apt-get update
+apt-get install -y --no-install-recommends cloud-init frr frr-pythontools openvswitch-switch lldpd tcpdump
+sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons
+systemctl enable frr openvswitch-switch lldpd >/dev/null 2>&1 || true
+$(cloud_init_configure_cmd)"
+
+  log_info "== bake 1/2: $out_debian (Debian + cloud-init) =="
+  overlay="$build_dir/debian-build.qcow2"
   qemu-img create -f qcow2 -F qcow2 -b "$(realpath --relative-to="$build_dir" "$master")" \
     "$overlay" "$VM_DISK_SIZE" >/dev/null
-  grant_libvirt_qemu_access "$overlay" rw-
-  enable_cloud_init_in_path "$overlay"
+  chroot_run "$overlay" "$ci_cmd" || { log_error "cloud-init bake failed"; return 1; }
+  qemu-img convert -O qcow2 "$overlay" "$IMAGES_DIR/$out_debian.tmp" \
+    && mv "$IMAGES_DIR/$out_debian.tmp" "$IMAGES_DIR/$out_debian"
+  chmod 0444 "$IMAGES_DIR/$out_debian"
+  rm -f "$overlay"
+  log_success "baked $IMAGES_DIR/$out_debian"
 
-  user_data="$seed_dir/user-data"
-  {
-    printf '#cloud-config\n'
-    printf 'package_update: true\n'
-    printf 'packages:\n'
-    printf '  - frr\n'
-    printf '  - frr-pythontools\n'
-    printf '  - openvswitch-switch\n'
-    printf '  - lldpd\n'
-    printf '  - tcpdump\n'
-    printf 'runcmd:\n'
-    printf '  - sed -i "s/^bgpd=no/bgpd=yes/" /etc/frr/daemons || true\n'
-    printf '  - systemctl enable frr openvswitch-switch lldpd 2>/dev/null || true\n'
-    printf 'power_state:\n'
-    printf '  mode: poweroff\n'
-    printf '  message: image build complete\n'
-    printf '  timeout: 60\n'
-  } > "$user_data"
-  printf 'instance-id: %s-build\n' "$BUILD_IMAGE_DOMAIN" > "$seed_dir/meta-data"
-  printf 'local-hostname: %s\n' "$BUILD_IMAGE_DOMAIN" >> "$seed_dir/meta-data"
-  : > "$seed_dir/network-config"
-  xorriso -as mkisofs -quiet -output "$seed_dir/seed.iso" -volid "$VM_SEED_VOLID" \
-    -joliet -rock "$user_data" "$seed_dir/meta-data" "$seed_dir/network-config" >/dev/null
-  grant_libvirt_qemu_access "$seed_dir/seed.iso" r--
-
-  uuid="$(uuidgen 2>/dev/null || true)"
-  xml="$build_dir/domain.xml"
-  {
-    printf '<domain type=%s>\n' "'kvm'"
-    printf '  <name>%s</name>\n' "$BUILD_IMAGE_DOMAIN"
-    [[ -n "$uuid" ]] && printf '  <uuid>%s</uuid>\n' "$uuid"
-    printf '  <memory unit=%s>1024</memory>\n' "'MiB'"
-    printf '  <vcpu placement=%s>2</vcpu>\n' "'static'"
-    printf '  <os><type arch=%s machine=%s>hvm</type><boot dev=%s/></os>\n' \
-      "'x86_64'" "'$QEMU_MACHINE'" "'hd'"
-    printf '  <features><acpi/><apic/></features>\n'
-    printf '  <cpu mode=%s check=%s/>\n' "'host-passthrough'" "'none'"
-    printf '  <clock offset=%s/>\n' "'utc'"
-    printf '  <on_poweroff>destroy</on_poweroff><on_reboot>restart</on_reboot><on_crash>destroy</on_crash>\n'
-    printf '  <devices>\n'
-    printf '    <disk type=%s device=%s><driver name=%s type=%s/><source file=%s/><target dev=%s bus=%s/></disk>\n' \
-      "'file'" "'disk'" "'qemu'" "'qcow2'" "'$(xml_escape "$overlay")'" "'vda'" "'virtio'"
-    printf '    <disk type=%s device=%s><driver name=%s type=%s/><source file=%s/><target dev=%s bus=%s/><readonly/></disk>\n' \
-      "'file'" "'cdrom'" "'qemu'" "'raw'" "'$(xml_escape "$seed_dir/seed.iso")'" "'sda'" "'sata'"
-    printf '    <interface type=%s><source network=%s/><model type=%s/></interface>\n' \
-      "'network'" "'default'" "'virtio'"
-    printf '    <serial type=%s><source mode=%s path=%s/><target port=%s/></serial>\n' \
-      "'unix'" "'bind'" "'$(xml_escape "$CONSOLE_DIR/$BUILD_IMAGE_DOMAIN.sock")'" "'0'"
-    printf '    <graphics type=%s listen=%s autoport=%s/>\n' "'vnc'" "'127.0.0.1'" "'yes'"
-    printf '  </devices>\n'
-    printf '</domain>\n'
-  } > "$xml"
-
-  log_info "booting $BUILD_IMAGE_DOMAIN to install frr/openvswitch/lldpd (NAT uplink)"
-  "$VIRSH_BIN" --connect "$VIRSH_URI" define "$xml" >/dev/null
-  "$VIRSH_BIN" --connect "$VIRSH_URI" start "$BUILD_IMAGE_DOMAIN" >/dev/null
-  if [[ "$GRAPHICS_TYPE" == "none" ]]; then :; fi
-
-  while [[ "$waited" -lt "$BUILD_IMAGE_TIMEOUT_SEC" ]]; do
-    if ! domain_is_running "$BUILD_IMAGE_DOMAIN"; then
-      break
-    fi
-    sleep 10
-    waited=$((waited + 10))
-    if (( waited % 120 == 0 )); then
-      log_info "still building (${waited}s / ${BUILD_IMAGE_TIMEOUT_SEC}s)"
-    fi
-  done
-
-  if domain_is_running "$BUILD_IMAGE_DOMAIN"; then
-    log_error "image build timed out after ${BUILD_IMAGE_TIMEOUT_SEC}s"
-    log_info "console: virsh console $BUILD_IMAGE_DOMAIN (socket $CONSOLE_DIR/$BUILD_IMAGE_DOMAIN.sock)"
-    return 1
-  fi
-
-  "$VIRSH_BIN" --connect "$VIRSH_URI" undefine "$BUILD_IMAGE_DOMAIN" >/dev/null 2>&1 || true
-  if [[ "$existed" == "true" ]]; then :; fi
-  rm -f "$CONSOLE_DIR/$BUILD_IMAGE_DOMAIN.sock"
-
-  log_info "converting build overlay -> $IMAGES_DIR/$out_name"
-  qemu-img convert -O qcow2 "$overlay" "$IMAGES_DIR/$out_name.tmp" \
-    && mv "$IMAGES_DIR/$out_name.tmp" "$IMAGES_DIR/$out_name"
-  chmod 0444 "$IMAGES_DIR/$out_name"
+  log_info "== bake 2/2: $out_net (+ FRR / Open vSwitch / lldpd) =="
+  overlay="$build_dir/net-build.qcow2"
+  qemu-img create -f qcow2 -F qcow2 -b "$(realpath --relative-to="$build_dir" "$master")" \
+    "$overlay" "$VM_DISK_SIZE" >/dev/null
+  chroot_run "$overlay" "$net_cmd" || { log_error "network appliance bake failed"; return 1; }
+  qemu-img convert -O qcow2 "$overlay" "$IMAGES_DIR/$out_net.tmp" \
+    && mv "$IMAGES_DIR/$out_net.tmp" "$IMAGES_DIR/$out_net"
+  chmod 0444 "$IMAGES_DIR/$out_net"
+  rm -f "$overlay"
   rm -rf "$build_dir"
-  record_master_checksum "" >/dev/null 2>&1 || true
-  log_success "network appliance base ready: $IMAGES_DIR/$out_name"
-  log_event "[IMAGE] baked $out_name from $(basename "$master")"
+  log_success "network appliance base ready: $IMAGES_DIR/$out_net"
+  log_event "[IMAGE] baked $out_debian + $out_net from $(basename "$master")"
 }
+
 
 # ------------------------------- Commands -----------------------------------
 cmd_doctor() {
