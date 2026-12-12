@@ -39,7 +39,7 @@ wait_for_ssh() {
   local host=${1:?} tries=0
   while ! ssh_run "$host" 'true' >/dev/null 2>&1; do
     tries=$((tries + 1))
-    [[ "$tries" -ge 30 ]] && { printf 'timeout waiting for SSH on %s\n' "$host" >&2; return 1; }
+    [[ "$tries" -ge 90 ]] && { printf 'timeout waiting for SSH on %s\n' "$host" >&2; return 1; }
     sleep 1
   done
 }

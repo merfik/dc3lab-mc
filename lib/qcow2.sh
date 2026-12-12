@@ -297,9 +297,12 @@ enable_cloud_init_in_path() {
   _enable_cloud_init_callback() {
     local mnt=$1
     run_root mkdir -p "$mnt/etc/cloud/cloud.cfg.d" \
-      "$mnt/etc/systemd/system/multi-user.target.wants"
+      "$mnt/etc/systemd/system/multi-user.target.wants" \
+      "$mnt/etc/systemd/system/systemd-networkd-wait-online.service.d"
     printf 'datasource_list: [ NoCloud, None ]\n' \
       | run_root tee "$mnt/etc/cloud/cloud.cfg.d/99-dc3-lab.cfg" >/dev/null
+    printf '[Service]\nExecStart=\nExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=5s\n' \
+      | run_root tee "$mnt/etc/systemd/system/systemd-networkd-wait-online.service.d/zz-dc3-lab-any.conf" >/dev/null
     run_root ln -sfn /usr/lib/systemd/system/cloud-init.target \
       "$mnt/etc/systemd/system/multi-user.target.wants/cloud-init.target"
     run_root sync
@@ -362,7 +365,9 @@ chroot_run() {
 cloud_init_configure_cmd() {
   cat <<'CMD'
 mkdir -p /etc/cloud/cloud.cfg.d /etc/systemd/system/multi-user.target.wants
+mkdir -p /etc/systemd/system/systemd-networkd-wait-online.service.d
 printf 'datasource_list: [ NoCloud, None ]\n' > /etc/cloud/cloud.cfg.d/99-dc3-lab.cfg
+printf '[Service]\nExecStart=\nExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=5s\n' > /etc/systemd/system/systemd-networkd-wait-online.service.d/zz-dc3-lab-any.conf
 systemctl enable cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service >/dev/null 2>&1 || true
 ln -sfn /usr/lib/systemd/system/cloud-init.target /etc/systemd/system/multi-user.target.wants/cloud-init.target
 CMD

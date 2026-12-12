@@ -212,14 +212,16 @@ render_sushy_conf() {
 }
 
 sushy_running() {
-  local pid_file pid exe_path
+  local pid_file pid cmdline
   pid_file="$(sushy_pid_file)"
   [[ -f "$pid_file" ]] || return 1
   pid="$(cat "$pid_file" 2>/dev/null || true)"
   [[ "$pid" =~ ^[0-9]+$ ]] || { rm -f "$pid_file"; return 1; }
   kill -0 "$pid" 2>/dev/null || { rm -f "$pid_file"; return 1; }
-  exe_path="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
-  [[ "$exe_path" == *sushy-emulator* ]] || { rm -f "$pid_file"; return 1; }
+  # sushy-emulator is commonly a Python console script: /proc/PID/exe points at
+  # python, while argv[0]/script name lives in /proc/PID/cmdline.
+  cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+  [[ "$cmdline" == *sushy-emulator* ]] || { rm -f "$pid_file"; return 1; }
 }
 
 sushy_start() {
@@ -250,15 +252,29 @@ sushy_start() {
 }
 
 sushy_stop() {
-  local pid_file pid waited=0
+  local pid_file pid waited=0 conf_cmdline
   pid_file="$(sushy_pid_file)"
-  if ! sushy_running; then rm -f "$pid_file"; return 0; fi
-  pid="$(cat "$pid_file")"
-  kill "$pid" 2>/dev/null || true
-  while kill -0 "$pid" 2>/dev/null && [[ "$waited" -lt 10 ]]; do
-    sleep 1; waited=$((waited + 1))
-  done
-  if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null || true; fi
+  pid=""
+  if sushy_running; then
+    pid="$(cat "$pid_file" 2>/dev/null || true)"
+  elif command -v ss >/dev/null 2>&1; then
+    # Recover repo-owned orphan (listener on our port, no valid pidfile).
+    pid="$(ss -ltnp 2>/dev/null | awk -v p=":${BMC_SUSHY_PORT}" '$4 ~ p { if (match($0,/pid=[0-9]+/)) { print substr($0,RSTART+4,RLENGTH-4); exit } }')"
+  fi
+  if [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]]; then
+    if [[ ! -f "$pid_file" ]]; then
+      conf_cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+      # Only kill an orphan when it references this repo-owned sushy config.
+      if [[ "$conf_cmdline" != *"$(sushy_conf_file)"* ]]; then pid=""; fi
+    fi
+  fi
+  if [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]]; then
+    kill "$pid" 2>/dev/null || true
+    while kill -0 "$pid" 2>/dev/null && [[ "$waited" -lt 10 ]]; do
+      sleep 1; waited=$((waited + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null || true; fi
+  fi
   rm -f "$pid_file"
   log_event "[BMC] sushy-emulator stopped"
 }
