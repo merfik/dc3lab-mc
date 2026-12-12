@@ -137,7 +137,7 @@ cmd_net_lag() {
     log_info "[DRY-RUN] Would apply: tc ${tc_args[*]}"
     return 0
   fi
-  tc "${tc_args[@]}"
+  run_root tc "${tc_args[@]}"
   log_event "[FAULT][$host] net-lag ${ms}ms±${jitter}ms on $net ($iface)"
 }
 
@@ -152,7 +152,7 @@ cmd_net_loss() {
     log_info "[DRY-RUN] Would apply: tc qdisc replace dev $iface root netem loss ${percent}%"
     return 0
   fi
-  tc qdisc replace dev "$iface" root netem loss "${percent}%"
+  run_root tc qdisc replace dev "$iface" root netem loss "${percent}%"
   log_event "[FAULT][$host] net-loss ${percent}% on $net ($iface)"
 }
 
@@ -167,13 +167,13 @@ cmd_net_drop() {
     log_info "[DRY-RUN] Would apply: tc qdisc replace dev $iface root netem loss 100%"
     return 0
   fi
-  tc qdisc replace dev "$iface" root netem loss 100%
+  run_root tc qdisc replace dev "$iface" root netem loss 100%
   log_event "[FAULT][$host] net-drop 100% on $net ($iface)"
 }
 
 rule_exists() {
   local iif=$1 oif=$2
-  nft list chain inet "$NFT_FAULT_TABLE" forward 2>/dev/null \
+  run_root nft list chain inet "$NFT_FAULT_TABLE" forward 2>/dev/null \
     | grep -F "iifname \"$iif\" oifname \"$oif\"" >/dev/null
 }
 
@@ -195,7 +195,7 @@ cmd_partition() {
   require_cmd nft
 
   if [[ "$DRY_RUN" == "true" ]]; then
-    if ! nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
+    if ! run_root nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
       log_info "[DRY-RUN] Would create: nft add table inet $NFT_FAULT_TABLE"
       log_info "[DRY-RUN] Would create: nft add chain inet $NFT_FAULT_TABLE forward { type filter hook forward priority -10; policy accept; }"
     fi
@@ -208,9 +208,9 @@ cmd_partition() {
     return 0
   fi
 
-  if ! nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
-    nft add table inet "$NFT_FAULT_TABLE"
-    nft "add chain inet $NFT_FAULT_TABLE forward { type filter hook forward priority -10; policy accept; }"
+  if ! run_root nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
+    run_root nft add table inet "$NFT_FAULT_TABLE"
+    run_root nft "add chain inet $NFT_FAULT_TABLE forward { type filter hook forward priority -10; policy accept; }"
   fi
   if ! rule_exists "$bridge_a" "$bridge_b"; then
     batch+="add rule inet $NFT_FAULT_TABLE forward iifname \"$bridge_a\" oifname \"$bridge_b\" drop"$'\n'
@@ -219,7 +219,7 @@ cmd_partition() {
     batch+="add rule inet $NFT_FAULT_TABLE forward iifname \"$bridge_b\" oifname \"$bridge_a\" drop"$'\n'
   fi
   if [[ -n "$batch" ]]; then
-    printf '%s' "$batch" | nft -f -
+    printf '%s' "$batch" | run_root nft -f -
   fi
   log_event "[FAULT] partition $net_a <-> $net_b ($bridge_a / $bridge_b)"
 }
@@ -320,7 +320,7 @@ cmd_status() {
         [[ -z "$net" ]] && continue
         iface="$(vm_iface_for_net "$host" "$net" 2>/dev/null || true)"
         [[ -n "$iface" ]] || continue
-        out="$(tc qdisc show dev "$iface" 2>/dev/null || true)"
+        out="$(run_root tc qdisc show dev "$iface" 2>/dev/null || true)"
         if [[ -n "$out" ]]; then printf '%s (%s/%s):\n%s\n' "$host" "$net" "$iface" "$out"; fi
       done < <(vm_nets_array "$host")
     done
@@ -330,7 +330,7 @@ cmd_status() {
 
   printf '\n== inet %s ==\n' "$NFT_FAULT_TABLE"
   if command -v nft >/dev/null 2>&1; then
-    nft list table inet "$NFT_FAULT_TABLE" 2>/dev/null || printf 'no partition rules\n'
+    run_root nft list table inet "$NFT_FAULT_TABLE" 2>/dev/null || printf 'no partition rules\n'
   else
     log_warn "nft not installed"
   fi
@@ -352,7 +352,7 @@ cmd_status() {
 cmd_reset() {
   local host net iface
   if [[ "$DRY_RUN" == "true" ]]; then
-    if command -v nft >/dev/null 2>&1 && nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
+    if command -v nft >/dev/null 2>&1 && run_root nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
       log_info "[DRY-RUN] Would delete: nft delete table inet $NFT_FAULT_TABLE"
     fi
     for host in "${VM_LIST[@]}"; do
@@ -371,8 +371,8 @@ cmd_reset() {
     done
     return 0
   fi
-  if command -v nft >/dev/null 2>&1 && nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
-    nft delete table inet "$NFT_FAULT_TABLE"
+  if command -v nft >/dev/null 2>&1 && run_root nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
+    run_root nft delete table inet "$NFT_FAULT_TABLE"
     log_event "[FAULT] deleted inet $NFT_FAULT_TABLE"
   fi
   for host in "${VM_LIST[@]}"; do
@@ -381,7 +381,7 @@ cmd_reset() {
       iface="$(vm_iface_for_net "$host" "$net" 2>/dev/null || true)"
       [[ -n "$iface" ]] || continue
       if command -v tc >/dev/null 2>&1; then
-        tc qdisc del dev "$iface" root 2>/dev/null || true
+        run_root tc qdisc del dev "$iface" root 2>/dev/null || true
       fi
     done < <(vm_nets_array "$host")
     if domain_is_running "$host"; then

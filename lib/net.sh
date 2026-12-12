@@ -262,8 +262,8 @@ net_teardown() {
       fi
     done
   fi
-  if command -v nft >/dev/null 2>&1 && nft list table inet "$NFT_TABLE" >/dev/null 2>&1; then
-    nft delete table inet "$NFT_TABLE"
+  if command -v nft >/dev/null 2>&1 && run_root nft list table inet "$NFT_TABLE" >/dev/null 2>&1; then
+    run_root nft delete table inet "$NFT_TABLE"
   fi
   for net in "${NET_LIST[@]}"; do rm -f "$(net_hash_file "$net")"; done
   log_event "[NET] lab networks and scoped firewall state removed."
@@ -284,9 +284,9 @@ net_status() {
       ip -brief address show dev "${NET_BRIDGE[$net]}" 2>/dev/null || true
     done
   fi
-  if command -v nft >/dev/null 2>&1 && nft list table inet "$NFT_TABLE" >/dev/null 2>&1; then
+  if command -v nft >/dev/null 2>&1 && run_root nft list table inet "$NFT_TABLE" >/dev/null 2>&1; then
     printf '\n== inet %s ==\n' "$NFT_TABLE"
-    nft list table inet "$NFT_TABLE"
+    run_root nft list table inet "$NFT_TABLE"
   fi
 }
 
@@ -337,10 +337,10 @@ isolation_rules_text() {
 
 net_apply_isolation() {
   require_cmd nft
-  if nft list table inet "$NFT_TABLE" >/dev/null 2>&1; then
-    nft delete table inet "$NFT_TABLE"
+  if run_root nft list table inet "$NFT_TABLE" >/dev/null 2>&1; then
+    run_root nft delete table inet "$NFT_TABLE"
   fi
-  isolation_rules_text | nft -f -
+  isolation_rules_text | run_root nft -f -
   log_event "[NET] isolation + air-gap rules applied in inet $NFT_TABLE"
 }
 

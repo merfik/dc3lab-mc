@@ -15,6 +15,7 @@ Each phase ends green (`bash -n` + `shellcheck -x` + `tests/run.sh`) before the 
 - [x] `git init -b main`; pre-rebuild snapshot committed
 - [x] Corrupted `status.sh` (JAR) deleted; evidence in `logs/rebuild-evidence.log` + commit
 - [x] Host deps installed (`ser2net`; `vbmc`, `sushy-emulator`, `python3-bcrypt`, `jq`, `unzip` already present)
+- [x] `master/master.qcow2` chmod 0444 (immutable, per doctor check)
 - [x] `AGENTS.md` completed (truncation fixed from lab-copt1 reference, Tier-3 scope)
 - [x] `PLAN.md` updated (this file)
 
@@ -26,9 +27,9 @@ Each phase ends green (`bash -n` + `shellcheck -x` + `tests/run.sh`) before the 
 - [ ] `tests/run.sh` ported and green (bash -n + shellcheck -x + config assertions)
 
 ## Phase 2 — Network fabric & air-gap
-- [ ] `lib/net.sh`: render oob/transit/path-a/path-b; scoped `inet dc3_lab` air-gap (path-a↔path-b DROP)
-- [ ] `net-reload` refuses while lab domains run; drift detection on start
-- [ ] Bridge/CIDR + air-gap assertions in `tests/run.sh`
+- [x] `lib/net.sh`: render oob/transit/path-a/path-b; scoped `inet dc3_lab` air-gap (path-a↔path-b DROP)
+- [x] `net-reload` refuses while lab domains run; drift detection on start
+- [x] Bridge/CIDR + air-gap assertions in `tests/run.sh` (live `nft -f` apply/list/delete verified on host)
 
 ## Phase 3 — Images & vendor slots
 - [ ] `build-image`: `images/master-net.qcow2` (Debian base + frr, frr-pythontools, openvswitch-switch, lldpd) via throwaway cloud-init boot
