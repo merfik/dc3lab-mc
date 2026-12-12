@@ -150,7 +150,14 @@ else
   bad "vendor slot absence not detected"
 fi
 
-# 12. tier3-dc profile loads and validates.
+# 12. Offline power-to-compute policy, safety, CLI, and fake-double tests.
+if python3 tests/test-power-daemon.py; then
+  ok "power-daemon offline tests"
+else
+  bad "power-daemon offline tests"
+fi
+
+# 13. tier3-dc profile loads and validates.
 if bash -c "set -euo pipefail; ACTIVE_PROFILE=tier3-dc; $load; config_validate" >/dev/null 2>&1; then
   ok "tier3-dc profile validates"
 else

@@ -39,15 +39,26 @@ This file is the canonical live checklist. Each phase ends green (`bash -n` + `s
 - [x] vbmc (6251+) + sushy (8001) registration for roster
 - [ ] `build && start && smoke-check` green for tier3-dc (SSH/OOB, systemd, IPMI + Redfish)
 
-## Phase 5 — Fabric configuration
-- [ ] `provision.sh`: FRR eBGP underlay (MMR↔FW↔spine), iBGP EVPN spine↔leaf, VXLAN, server SVIs, fw VRRP/HA
-- [ ] `health.sh`: ping matrix, BGP EVPN summary, OVS VXLAN sanity, LLDP matrix vs `cabling.md`
-- [x] `drills.sh`: spine-a drop → convergence via spine-b
+## Phase 5 — Fabric configuration (baseline complete at `4f793bf`; recovery fixes `1e37d6f`)
+- [x] `provision.sh`: FRR eBGP underlay + spine-leaf mesh, EVPN readiness + minimal VXLAN, transit fw VRRP baseline
+- [x] `health.sh`: BGP/EVPN summary + OVS VXLAN + feasible ping matrix; LLDP best-effort
+- [x] `drills.sh`: spine-a drop → convergence via spine-b (verified `drill_rc=0`, full smoke green)
+
+### Phase 5+ backlog (not claimed complete)
+- [ ] Server SVIs on leaves + full EVPN/VXLAN dataplane (currently control-plane/minimal VXLAN scaffolding)
+- [ ] Verified iBGP EVPN overlay mode vs current eBGP spine-leaf + EVPN address-family baseline
+- [ ] Full per-path fw-a/fw-b VRRP/HA beyond transit VIP baseline
+- [ ] Strict LLDP matrix vs `cabling.md` (QEMU LLDP neighbors not exposed in current lab)
+- [ ] Full MMR↔server ping matrix via Path A/B + server SVIs
 
 ## Phase 6 — OT/BMS layer & power-to-compute
+- [x] `ot/power-daemon.py` offline policy: complete breaker truth table in `SPEC.md`; UNKNOWN fail-safe; single-feed N+1; dual-feed `srv-main-*` fencing
+- [x] Safety: `srv-main-*` + active `VM_LIST` + `BMC_IPMI_PORT` allowlist; no srv-standby/sibling targets; env-only BMC credentials; no secret logs
+- [x] CLI: `--once`, `--dry-run` (default), `--arm`, `--auto-restore`, `--hold-down-sec`, `--poll-interval`, `--log-file`; restoration requires hold-down + `--arm`
+- [x] Injectable `BreakerReader` + `BMCRunner`; `SafeBMCRunner`; `IPMIBMCRunner`; offline unit tests + local fake smoke; no live `--arm`
 - [ ] `ot/`: snmpsim agents (APC PowerNet PDU, UPS, chiller), OpenPLC/FUXA configs + compose/systemd
-- [ ] `ot/power-daemon.py`: breaker poll → OOB fencing of srv-main-* (dry-run default, `--arm` required)
-- [ ] Gate: breaker flip → servers power off; restore → power on; `logs/power-events.log`
+- [ ] Live gate (not run): breaker flip → servers power off; restore → power on; `logs/power-events.log`
+- [ ] Live `--arm` test on srv-main-01 (explicitly paused pending separate authorization)
 
 ## Phase 7 — OOB console & fault engine
 - [ ] `lib/oob.sh`: ser2net/socat console shim per node; `console <node>`; cleanup traps

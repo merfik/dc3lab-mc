@@ -1,8 +1,0 @@
-{
-  "profile": "tier3-dc",
-  "targets": [
-    {"name": "srv-main-01", "path": "a", "bmc_host": "127.0.0.1", "bmc_port": 6259, "user": "admin", "password": "dc3-lab-admin"},
-    {"name": "srv-main-02", "path": "a", "bmc_host": "127.0.0.1", "bmc_port": 6260, "user": "admin", "password": "dc3-lab-admin"},
-    {"name": "srv-standby-01", "path": "b", "bmc_host": "127.0.0.1", "bmc_port": 6261, "user": "admin", "password": "dc3-lab-admin"}
-  ]
-}
