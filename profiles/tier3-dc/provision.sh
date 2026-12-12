@@ -30,7 +30,7 @@ enable_if_present() {
   local unit=$1
   if systemctl cat "$unit" >/dev/null 2>&1; then
     systemctl enable "$unit" >/dev/null 2>&1 || log "could not enable $unit"
-    systemctl restart "$unit" >/dev/null 2>&1 || true
+    systemctl restart "$unit" >/dev/null 2>&1 || systemctl start "$unit" >/dev/null 2>&1 || true
   else
     log "unit not present, skipping: $unit"
   fi
@@ -53,22 +53,21 @@ mkdir -p /etc/dc3-lab /etc/frr
 
 case "$ROLE" in
   main|standby)
-    install_if_available frr frr-pythontools openvswitch-switch lldpd keepalived tcpdump
-    printf 'net.ipv4.ip_forward=1\nnet.ipv6.conf.all.disable_ipv6=1\n' > /etc/sysctl.d/90-dc3-lab.conf
+    install_if_available frr frr-pythontools openvswitch-switch lldpd keepalived tcpdump iproute2
+    printf 'net.ipv4.ip_forward=1\nnet.ipv6.conf.all.disable_ipv6=1\nnet.ipv4.conf.all.rp_filter=0\nnet.ipv4.conf.default.rp_filter=0\n' > /etc/sysctl.d/90-dc3-lab.conf
     sysctl -q -p /etc/sysctl.d/90-dc3-lab.conf || true
     if [[ -f /etc/frr/daemons ]]; then
       sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons
       sed -i 's/^ospfd=no/ospfd=yes/' /etc/frr/daemons
       sed -i 's/^zebra=no/zebra=yes/' /etc/frr/daemons
+      sed -i 's/^bfdd=no/bfdd=no/' /etc/frr/daemons
     fi
     ;;
   node)
-    install_if_available lldpd tcpdump
+    install_if_available lldpd tcpdump iproute2
     ;;
 esac
 
-# Basic FRR identity/underlay config (idempotent, conservative). Full EVPN/VXLAN
-# fabric is layered by drills/ops as topology matures.
 asn=""
 case "$HOST" in
   mmr-*) asn="${FABRIC_ASN_MMR:-65001}" ;;
@@ -85,10 +84,20 @@ add_neighbor() {
   cat <<EOF
  neighbor ${ip} remote-as ${peer_asn}
  neighbor ${ip} description ${desc}
+ neighbor ${ip} timers 3 9
 EOF
 }
 
-if [[ -n "$asn" && -f /etc/frr/daemons ]]; then
+add_evpn_neighbor() {
+  local ip=$1 peer_asn=$2
+  [[ -n "$ip" && -n "$peer_asn" ]] || return 0
+  cat <<EOF
+  neighbor ${ip} activate
+EOF
+}
+
+write_frr() {
+  [[ -n "$asn" && -f /etc/frr/daemons ]] || return 0
   {
     cat <<FRR
 frr defaults traditional
@@ -116,19 +125,47 @@ FRR
         add_neighbor "${FW_A_TRANSIT:-}" "${FABRIC_ASN_FW:-65002}" fw-a
         add_neighbor "${FW_B_TRANSIT:-}" "${FABRIC_ASN_FW:-65002}" fw-b
         add_neighbor "${LEAF_A1_PATH_A:-}" "${FABRIC_ASN_EVPN:-65100}" leaf-a1-path-a
+        cat <<'EOF'
+ !
+ address-family l2vpn evpn
+  neighbor 10.30.0.27 activate
+ exit-address-family
+EOF
         ;;
       spine-b)
         add_neighbor "${FW_A_TRANSIT:-}" "${FABRIC_ASN_FW:-65002}" fw-a
         add_neighbor "${FW_B_TRANSIT:-}" "${FABRIC_ASN_FW:-65002}" fw-b
         add_neighbor "${LEAF_B1_PATH_B:-}" "${FABRIC_ASN_EVPN:-65100}" leaf-b1-path-b
+        cat <<'EOF'
+ !
+ address-family l2vpn evpn
+  neighbor 10.40.0.28 activate
+ exit-address-family
+EOF
         ;;
       leaf-a1)
         add_neighbor "${SPINE_A_PATH_A:-}" "${FABRIC_ASN_SPINE:-65003}" spine-a
         add_neighbor "${SPINE_B_PATH_A:-}" "${FABRIC_ASN_SPINE:-65003}" spine-b
+        cat <<'EOF'
+ !
+ address-family l2vpn evpn
+  neighbor 10.30.0.25 activate
+  neighbor 10.30.0.26 activate
+  advertise-all-vni
+ exit-address-family
+EOF
         ;;
       leaf-b1)
         add_neighbor "${SPINE_A_PATH_B:-}" "${FABRIC_ASN_SPINE:-65003}" spine-a
         add_neighbor "${SPINE_B_PATH_B:-}" "${FABRIC_ASN_SPINE:-65003}" spine-b
+        cat <<'EOF'
+ !
+ address-family l2vpn evpn
+  neighbor 10.40.0.25 activate
+  neighbor 10.40.0.26 activate
+  advertise-all-vni
+ exit-address-family
+EOF
         ;;
     esac
     cat <<'FRR'
@@ -139,7 +176,56 @@ FRR
   } > /etc/frr/frr.conf
   chown frr:frr /etc/frr/frr.conf 2>/dev/null || true
   chmod 640 /etc/frr/frr.conf || true
-fi
+}
+
+write_keepalived() {
+  local vip="" iface="" prio=100 state=BACKUP src=""
+  case "$HOST" in
+    fw-a) vip="${FW_VRRP_TRANSIT_VIP:-10.200.0.254}"; iface="ens4"; prio=120; state=MASTER; src="${TRANSIT_IP:-}" ;;
+    fw-b) vip="${FW_VRRP_TRANSIT_VIP:-10.200.0.254}"; iface="ens4"; prio=110; state=BACKUP; src="${TRANSIT_IP:-}" ;;
+    *) return 0 ;;
+  esac
+  [[ -n "$vip" && -n "$src" ]] || return 0
+  mkdir -p /etc/keepalived
+  cat > /etc/keepalived/keepalived.conf <<CONF
+vrrp_instance VI_TRANSIT {
+  state ${state}
+  interface ${iface}
+  virtual_router_id 51
+  priority ${prio}
+  advert_int 1
+  authentication {
+    auth_type PASS
+    auth_pass dc3lab
+  }
+  virtual_ipaddress {
+    ${vip}/24 dev ${iface}
+  }
+  unicast_src_ip ${src}
+}
+CONF
+}
+
+write_ovs() {
+  command -v ovs-vsctl >/dev/null 2>&1 || return 0
+  case "$HOST" in
+    leaf-a1|leaf-b1|spine-a|spine-b)
+      ovs-vsctl --may-exist add-br br-dc3 || true
+      ;;
+  esac
+  case "$HOST" in
+    leaf-a1)
+      # VXLAN endpoint on path-a side (local demo; remote leaf-b1 is air-gapped by design)
+      ovs-vsctl --may-exist add-port br-dc3 vx-srv -- set interface vx-srv type=vxlan options:local_ip="${PATH_A_IP:-10.30.0.27}" options:remote_ip="${SPINE_A_PATH_A:-10.30.0.25}" options:key="${FABRIC_VNI_SERVER:-10100}" options:dst_port=4789 || true
+      ;;
+    leaf-b1)
+      ovs-vsctl --may-exist add-port br-dc3 vx-srv -- set interface vx-srv type=vxlan options:local_ip="${PATH_B_IP:-10.40.0.28}" options:remote_ip="${SPINE_B_PATH_B:-10.40.0.26}" options:key="${FABRIC_VNI_SERVER:-10100}" options:dst_port=4789 || true
+      ;;
+  esac
+}
+
+write_frr
+write_keepalived
 
 case "$ROLE" in
   main|standby)
@@ -147,6 +233,7 @@ case "$ROLE" in
     enable_if_present openvswitch-switch
     enable_if_present lldpd
     enable_if_present keepalived
+    write_ovs || true
     ;;
   node)
     enable_if_present lldpd
