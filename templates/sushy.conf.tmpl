@@ -1,0 +1,9 @@
+# sushy-emulator configuration (Python file, loaded by Flask from_pyfile).
+# Rendered by lib/bmc.sh. See sushy-tools documentation for all options.
+SUSHY_EMULATOR_LIBVIRT_URI = "@LIBVIRT_URI@"
+SUSHY_EMULATOR_LISTEN_IP = "@SUSHY_ADDRESS@"
+SUSHY_EMULATOR_LISTEN_PORT = @SUSHY_PORT@
+SUSHY_EMULATOR_STATE_DIR = "@STATE_DIR@"
+SUSHY_EMULATOR_AUTH_FILE = "@AUTH_FILE@"
+# Only expose this lab's domains, never unrelated libvirt guests.
+SUSHY_EMULATOR_ALLOWED_INSTANCES = [@ALLOWED_INSTANCES@]

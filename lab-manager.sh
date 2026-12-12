@@ -1,186 +1,782 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$SCRIPT_DIR/status.sh"
-source "$SCRIPT_DIR/config.sh"
-source "$SCRIPT_DIR/network.sh"
-source "$SCRIPT_DIR/fault.sh"
+LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-provision_single_vm() {
-  local i=$1
-  local regen_key=${2:-true}
-  IFS=':' read -r HOST BR IP GW MAC <<< "${VMS[$i]}"
-  local DISK="$VM_DIR/${HOST}.qcow2"
-  local KEY="$KEY_DIR/${HOST}_rsa"
+PROFILE_OVERRIDE=""
+HOST_FILTER=""
+ASSUME_YES=false
+BOOT_MODE_OVERRIDE=""
+POSITIONAL=()
 
-  rm -f "$DISK"
-  qemu-img create -f qcow2 -F qcow2 -b "$MASTER" "$DISK" 25G >/dev/null
+usage() {
+  local profiles=() p
+  for p in "$LAB_ROOT/profiles"/*/; do
+    [[ -d "$p" ]] && profiles+=("$(basename "$p")")
+  done
+  cat <<EOF
+Usage: lab-manager.sh [--profile <name>] [--host <vm>] [--boot-mode <mode>] <command> [args]
 
-  if [[ "$regen_key" == "true" || ! -f "$KEY" ]]; then
-    rm -f "$KEY" "${KEY}.pub"
-    ssh-keygen -t rsa -b 4096 -N "" -f "$KEY" -C "dev@$HOST" >/dev/null
-  fi
+Commands:
+  doctor                 Check Debian prerequisites, KVM, libvirt, ACLs, BMC, capacity
+  build                  Create networks, keys, overlays, domains, and BMC entries
+  start                  Start VMs (rebases overlay backing first)
+  stop                   Gracefully stop VMs, force off after the timeout
+  reboot                 Reboot running VMs, start stopped ones
+  provision              Run the active profile's provision.sh over SSH
+  smoke-check            SSH, systemd, OOB, BMC, and profile health table
+  build-image            Bake images/master-net.qcow2 (FRR/OVS/lldpd) from the Debian base
+  net-reload             Re-render active libvirt networks (all VMs stopped)
+  reset                  Recreate overlays from the base image, boot, provision, check
+  destroy                Remove domains, BMC entries, overlays, and lab networks
 
-  local NET_CFG
-  NET_CFG=$(mktemp)
-  cat <<EOF > "$NET_CFG"
-auto lo
-iface lo inet loopback
+Global flags:
+  --profile <name>       Select profiles/<name> (default: base or \$ACTIVE_PROFILE)
+  --host <vm>            Restrict single-VM operations to one host
+  --boot-mode <mode>     Override VM_BOOT_MODE for all VMs (bios|uefi|pxe)
+  -y, --yes              Do not prompt before destructive reset/destroy
+  -h, --help             Show this help
 
-auto ens3
-iface ens3 inet static
-    address $IP
-    gateway $GW
-    dns-nameservers 1.1.1.1 8.8.8.8
+Available profiles: ${profiles[*]:-none}
 
-# Backdoor / Recovery NIC (attached to br-mgmt 192.168.250.0/24)
-# auto ens4
-# iface ens4 inet static
-#     address 192.168.250.1${MAC}/24
-iface ens4 inet manual
+Examples:
+  ./lab-manager.sh doctor
+  ./lab-manager.sh --profile base build
+  ./lab-manager.sh --host srv-main-01 start
+  ./lab-manager.sh --profile tier3-dc provision
+  ./lab-manager.sh build-image
 EOF
-
-  virt-customize -a "$DISK" \
-    --hostname "$HOST" \
-    --ssh-inject "dev:file:${KEY}.pub" \
-    --copy-in "$NET_CFG:/etc/network/interfaces.d/" \
-    --run-command "mv /etc/network/interfaces.d/$(basename "$NET_CFG") /etc/network/interfaces" \
-    --run-command 'chown -R dev:dev /home/dev/.ssh && chmod 700 /home/dev/.ssh && chmod 600 /home/dev/.ssh/authorized_keys' >/dev/null
-
-  rm -f "$NET_CFG"
 }
 
-build_vms() {
-  for i in {1..8}; do
-    IFS=':' read -r HOST BR IP _ <<< "${VMS[$i]}"
-    echo "==> Building $HOST ($IP on $BR)..."
-    provision_single_vm "$i" "true"
-  done
-  log_event "[BUILD] All 8 VMs provisioned in $VM_DIR/"
-}
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile)
+      [[ $# -ge 2 ]] || { printf 'ERROR: --profile requires a value\n' >&2; exit 1; }
+      PROFILE_OVERRIDE=$2; shift 2 ;;
+    --host)
+      [[ $# -ge 2 ]] || { printf 'ERROR: --host requires a value\n' >&2; exit 1; }
+      HOST_FILTER=$2; shift 2 ;;
+    --boot-mode)
+      [[ $# -ge 2 ]] || { printf 'ERROR: --boot-mode requires a value\n' >&2; exit 1; }
+      BOOT_MODE_OVERRIDE=$2; shift 2 ;;
+    -y|--yes)
+      ASSUME_YES=true; shift ;;
+    -h|--help)
+      usage; exit 0 ;;
+    --)
+      shift; POSITIONAL+=("$@"); break ;;
+    -*)
+      printf 'ERROR: unknown option: %s\n' "$1" >&2; usage >&2; exit 1 ;;
+    *)
+      POSITIONAL+=("$1"); shift ;;
+  esac
+done
 
-start_vm() {
-  local i=$1
-  IFS=':' read -r HOST BR IP GW MAC <<< "${VMS[$i]}"
-  local PID_FILE="$PID_DIR/${HOST}.pid"
-  local MON_SOCK="$PID_DIR/${HOST}.mon"
+if [[ -n "$PROFILE_OVERRIDE" ]]; then
+  ACTIVE_PROFILE="$PROFILE_OVERRIDE"
+fi
 
-  if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-    echo "[$HOST] already running (PID $(cat "$PID_FILE"))."
-    return
-  fi
+# shellcheck disable=SC1091
+source "$LAB_ROOT/config.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/logging.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/host.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/qcow2.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/net.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/ssh.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/bmc.sh"
 
-  create_vm_taps "$i"
+COMMAND="${POSITIONAL[0]:-}"
+if [[ ${#POSITIONAL[@]} -gt 1 ]]; then
+  set -- "${POSITIONAL[@]:1}"
+else
+  set --
+fi
 
-  qemu-system-x86_64 \
-    -name "$HOST" \
-    -enable-kvm \
-    -cpu host \
-    -smp 1 \
-    -m 2G \
-    -drive file="$VM_DIR/${HOST}.qcow2",id=disk0,if=none,format=qcow2 \
-    -device virtio-blk-pci,drive=disk0 \
-    -netdev tap,id=net0,ifname="tap-vm${i}",script=no,downscript=no \
-    -device virtio-net-pci,netdev=net0,mac="52:54:00:10:01:$MAC" \
-    -netdev tap,id=net1,ifname="tap-mgmt${i}",script=no,downscript=no \
-    -device virtio-net-pci,netdev=net1,mac="52:54:00:10:02:$MAC" \
-    -monitor unix:"$MON_SOCK",server,nowait \
-    -display none \
-    -daemonize \
-    -pidfile "$PID_FILE"
+if [[ -n "$HOST_FILTER" ]]; then
+  vm_require "$HOST_FILTER" || { usage >&2; exit 1; }
+fi
 
-  log_event "[START] $HOST -> IP: ${IP%/*} | SSH: ssh -i $KEY_DIR/${HOST}_rsa dev@${IP%/*}"
-}
-
-stop_vm() {
-  local i=$1
-  IFS=':' read -r HOST _ <<< "${VMS[$i]}"
-  local PID_FILE="$PID_DIR/${HOST}.pid"
-  local MON_SOCK="$PID_DIR/${HOST}.mon"
-
-  if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-    echo "[$HOST] sending ACPI poweroff..."
-    echo "system_powerdown" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null 2>&1 || kill "$(cat "$PID_FILE")" 2>/dev/null || true
-  fi
-}
-
-force_kill_vm() {
-  local i=$1
-  IFS=':' read -r HOST _ <<< "${VMS[$i]}"
-  local PID_FILE="$PID_DIR/${HOST}.pid"
-
-  if [[ -f "$PID_FILE" ]]; then
-    local PID
-    PID=$(cat "$PID_FILE" 2>/dev/null || true)
-    if [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null; then
-      kill -9 "$PID" 2>/dev/null || true
-    fi
-  fi
-  rm -f "$PID_FILE" "$PID_DIR/${HOST}.mon"
-  delete_vm_taps "$i"
-}
-
-stop_all() {
-  for i in {1..8}; do stop_vm "$i"; done
-  echo "Waiting 8s for clean guest shutdown..."
-  sleep 8
-  for i in {1..8}; do
-    force_kill_vm "$i"
-  done
-  net_down
-  log_event "[STOP] All VMs stopped and network cleaned."
-}
-
-reset_vm() {
-  local target=$1
-  if [[ "$target" == "all" ]]; then
-    stop_all
-    for i in {1..8}; do
-      IFS=':' read -r HOST _ <<< "${VMS[$i]}"
-      echo "==> Resetting $HOST..."
-      provision_single_vm "$i" "false"
-    done
-    log_event "[RESET] All 8 VMs reset to clean master snapshot."
-  elif [[ -n "${VMS[$target]}" ]]; then
-    IFS=':' read -r HOST _ <<< "${VMS[$target]}"
-    stop_vm "$target"
-    sleep 3
-    force_kill_vm "$target"
-    echo "==> Resetting $HOST..."
-    provision_single_vm "$target" "false"
-    log_event "[RESET] $HOST reset to clean master snapshot."
+target_hosts() {
+  if [[ -n "$HOST_FILTER" ]]; then
+    printf '%s\n' "$HOST_FILTER"
   else
-    echo "Usage: sudo $0 reset <1..8 | all>" && exit 1
+    printf '%s\n' "${VM_LIST[@]}"
   fi
 }
 
-case "$1" in
-  status)   show_status ;;
-  build)    build_vms ;;
-  reset)    reset_vm "$2" ;;
-  fault)    inject_fault "$2" "$3" ;;
-  chaos)    run_chaos "$2" "$3" ;;
-  start)
-    [[ -z "$2" ]] && echo "Usage: sudo $0 start <1..8>" && exit 1
-    net_up
-    start_vm "$2"
-    ;;
-  group)
-    COUNT="$2"
-    if [[ "$COUNT" != "4" && "$COUNT" != "6" && "$COUNT" != "8" ]]; then
-      echo "Usage: sudo $0 group <4|6|8>" && exit 1
+target_name() {
+  if [[ -n "$HOST_FILTER" ]]; then printf '%s\n' "$HOST_FILTER"; else printf 'all\n'; fi
+}
+
+# Serialize mutating commands so two builds cannot race on nbd devices, vbmc
+# ports, or the shared sushy configuration.
+lock_lab() {
+  command -v flock >/dev/null 2>&1 || return 0
+  mkdir -p "$STATE_DIR"
+  exec 9>"$STATE_DIR/lab.lock"
+  if ! flock -n 9; then
+    die "another lab-manager operation is already running"
+  fi
+}
+
+confirm_destructive() {
+  local action=$1 answer
+  [[ "$ASSUME_YES" == "true" ]] && return 0
+  [[ -t 0 ]] || return 0
+  printf '%s will remove lab state. Continue? [yes/no] ' "$action" >&2
+  read -r answer || return 1
+  [[ "$answer" == "yes" ]]
+}
+
+# ------------------------------- Rendering ----------------------------------
+render_domain_xml() {
+  local host=$1 domain disk interfaces="" net idx=0 mac
+  local boot_element="<boot dev='hd'/>" loader="" graphics="" nvram seed_disk="" seed_iso uuid=""
+  local serial_socket
+  domain="$(vm_domain "$host")"
+  disk="$(overlay_path "$host")"
+  if domain_exists "$host"; then
+    uuid="<uuid>$(virsh_domain_uuid "$host")</uuid>"
+  fi
+  seed_iso="$SEED_DIR/$host/seed.iso"
+  if [[ -f "$seed_iso" ]]; then
+    seed_disk="    <disk type='file' device='cdrom'>"$'\n'
+    seed_disk+="      <driver name='qemu' type='raw'/>"$'\n'
+    seed_disk+="      <source file='$(xml_escape "$seed_iso")'/>"$'\n'
+    seed_disk+="      <target dev='sda' bus='sata'/>"$'\n'
+    seed_disk+="      <readonly/>"$'\n'
+    seed_disk+="    </disk>"
+  fi
+
+  while IFS= read -r net; do
+    [[ -z "$net" ]] && continue
+    mac="$(mac_for "$host" "$idx")"
+    interfaces+="    <interface type='network'>"$'\n'
+    interfaces+="      <mac address='${mac}'/>"$'\n'
+    interfaces+="      <source network='${NET_NAME[$net]}'/>"$'\n'
+    interfaces+="      <model type='${VM_NIC_MODEL_LIBVIRT}'/>"$'\n'
+    interfaces+="    </interface>"$'\n'
+    idx=$((idx + 1))
+  done < <(vm_nets_array "$host")
+
+  # OOB console: every guest exposes its serial console on a unix socket that
+  # the host-side console shim (lib/oob.sh) serves over telnet on the OOB net.
+  mkdir -p "$CONSOLE_DIR"
+  serial_socket="    <serial type='unix'>"$'\n'
+  serial_socket+="      <source mode='bind' path='$(xml_escape "$CONSOLE_DIR/$host.sock")'/>"$'\n'
+  serial_socket+="      <target port='0'/>"$'\n'
+  serial_socket+="    </serial>"
+
+  case "${VM_BOOT_MODE[$host]}" in
+    pxe)       boot_element="<boot dev='network'/>" ;;
+    bios|uefi) boot_element="<boot dev='hd'/>" ;;
+    *)         log_error "invalid VM_BOOT_MODE for $host: ${VM_BOOT_MODE[$host]}"; return 1 ;;
+  esac
+
+  if [[ "${VM_BOOT_MODE[$host]}" == "uefi" ]]; then
+    if [[ ! -r "$OVMF_CODE" || ! -r "$OVMF_VARS" ]]; then
+      log_error "UEFI requested but OVMF firmware is missing: $OVMF_CODE / $OVMF_VARS"
+      return 1
     fi
-    trap 'echo ""; log_event "[GROUP] Interrupted — shutting down VMs and cleaning network..."; stop_all; exit 130' INT TERM
-    net_up
-    for i in $(seq 1 "$COUNT"); do start_vm "$i"; done
-    echo ""
-    read -rp "Group of $COUNT VMs running. Press [ENTER] to shut down and flush network..." || true
-    trap - INT TERM
-    stop_all
-    ;;
-  stop-all) stop_all ;;
-  *)
-    echo "Usage: sudo $0 {build|reset <1..8|all>|start <1..8>|group <4|6|8>|fault <1..8> <act>|chaos <scn> [sec]|stop-all}"
-    exit 1 ;;
+    mkdir -p "$STATE_DIR/nvram"
+    nvram="$STATE_DIR/nvram/${host}_VARS.fd"
+    [[ -f "$nvram" ]] || cp "$OVMF_VARS" "$nvram"
+    grant_libvirt_qemu_access "$nvram" rw-
+    loader="<loader readonly='yes' type='pflash'>$(xml_escape "$OVMF_CODE")</loader>"$'\n'
+    loader+="    <nvram>$(xml_escape "$nvram")</nvram>"
+  fi
+
+  if [[ "$GRAPHICS_TYPE" == "none" ]]; then
+    graphics=""
+  else
+    graphics="<graphics type='vnc' listen='$(xml_escape "$VNC_LISTEN")' autoport='yes'/>"
+  fi
+
+  render_template "$TEMPLATES_DIR/domain.xml.tmpl" \
+    "DOMAIN=$(xml_escape "$domain")" \
+    "UUID=$uuid" \
+    "RAM_MB=$(xml_escape "${VM_RAM_MB[$host]}")" \
+    "VCPU=$(xml_escape "${VM_VCPU[$host]}")" \
+    "MACHINE=$(xml_escape "$QEMU_MACHINE")" \
+    "LOADER=$loader" \
+    "BOOT_ELEMENT=$boot_element" \
+    "DISK=$(xml_escape "$disk")" \
+    "DISK_TARGET=$(xml_escape "$VM_DISK_TARGET")" \
+    "DISK_BUS=$(xml_escape "$VM_DISK_BUS")" \
+    "SEED_DISK=$seed_disk" \
+    "INTERFACES=$interfaces" \
+    "SERIAL_SOCKET=$serial_socket" \
+    "GRAPHICS=$graphics"
+}
+
+define_domain() {
+  local host=$1 xml
+  mkdir -p "$XML_DIR"
+  xml="$XML_DIR/${host}.xml"
+  render_domain_xml "$host" > "$xml"
+  "$VIRSH_BIN" --connect "$VIRSH_URI" define "$xml" >/dev/null
+  log_success "domain defined: $host"
+}
+
+# Cloud-init NoCloud seed: SSH key injection, hostname, and network config.
+# OOB uses libvirt DHCP (static per-MAC leases); every other attached managed
+# tier is configured statically from vm_net_ip() so partition/chaos drills
+# operate on real unicast addresses instead of link-local traffic.
+create_seed_iso() {
+  local host=$1 dir iso key idx=0 net mac ip prefix seed_id
+  key="$(ssh_key_path "$host")"
+  dir="$SEED_DIR/$host"
+  iso="$dir/seed.iso"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+
+  {
+    printf '#cloud-config\n'
+    printf 'hostname: %s\n' "$host"
+    printf 'manage_etc_hosts: true\n'
+    printf 'users:\n'
+    printf '  - name: %s\n' "$SSH_USER"
+    printf '    groups: [adm, sudo]\n'
+    printf '    sudo: ALL=(ALL) NOPASSWD:ALL\n'
+    printf '    shell: /bin/bash\n'
+    printf '    lock_passwd: true\n'
+    printf '    ssh_authorized_keys:\n'
+    printf '      - %s\n' "$(cat "${key}.pub")"
+    printf 'ssh_pwauth: false\n'
+    printf 'disable_root: true\n'
+    printf 'package_update: false\n'
+    printf 'package_upgrade: false\n'
+  } > "$dir/user-data"
+
+  {
+    printf 'version: 2\n'
+    printf 'ethernets:\n'
+    while IFS= read -r net; do
+      [[ -z "$net" ]] && continue
+      mac="$(mac_for "$host" "$idx")"
+      printf '  nic%d:\n' "$idx"
+      printf '    match:\n'
+      printf '      macaddress: "%s"\n' "$mac"
+      printf '    set-name: ens%d\n' "$((3 + idx))"
+      if [[ "$net" == "oob" ]] || ! net_is_managed "$net"; then
+        printf '    dhcp4: true\n'
+      else
+        ip="$(vm_net_ip "$host" "$net")"
+        prefix="$(cidr_prefix "${NET_CIDR[$net]}")"
+        printf '    dhcp4: false\n'
+        printf '    optional: true\n'
+        printf '    addresses:\n'
+        printf '      - %s/%s\n' "$ip" "$prefix"
+      fi
+      idx=$((idx + 1))
+    done < <(vm_nets_array "$host")
+  } > "$dir/network-config"
+
+  # Tie the NoCloud instance-id to the seed contents. Cloud-init only applies
+  # network-config on a new instance, so a changed address/key must look like
+  # a new instance; an unchanged build keeps the same id and does not re-run
+  # one-shot modules.
+  seed_id="$(cat "$dir/user-data" "$dir/network-config" | sha256sum | awk '{print $1}')"
+  {
+    printf 'instance-id: %s-%s\n' "$host" "${seed_id:0:12}"
+    printf 'local-hostname: %s\n' "$host"
+  } > "$dir/meta-data"
+
+  require_cmd xorriso
+  xorriso -as mkisofs -quiet -output "$iso" -volid "$VM_SEED_VOLID" \
+    -joliet -rock "$dir/user-data" "$dir/meta-data" "$dir/network-config" >/dev/null
+  chmod 644 "$iso"
+  log_event "[SEED] $iso"
+}
+
+# ------------------------------- build-image --------------------------------
+# Bake images/master-net.qcow2: the Debian base + FRR + Open vSwitch + lldpd,
+# via a throwaway cloud-init boot on the libvirt default NAT network. The
+# source base image is never modified.
+cmd_build_image() {
+  local build_dir overlay seed_dir master out_name="master-net.qcow2"
+  local xml uuid existed=false waited=0 user_data
+  master="$LAB_ROOT/$MASTER_IMAGE"
+  [[ -r "$master" ]] || { log_error "Debian base image missing: $master"; return 1; }
+  require_cmd virt-install || true
+  require_cmd "$VIRSH_BIN"
+
+  build_dir="$STATE_DIR/image-build"
+  overlay="$build_dir/master-net-build.qcow2"
+  seed_dir="$build_dir/seed"
+  rm -rf "$build_dir"
+  mkdir -p "$build_dir" "$seed_dir" "$IMAGES_DIR"
+
+  if domain_exists "$BUILD_IMAGE_DOMAIN"; then
+    existed=true
+    if domain_is_running "$BUILD_IMAGE_DOMAIN"; then
+      "$VIRSH_BIN" --connect "$VIRSH_URI" destroy "$BUILD_IMAGE_DOMAIN" >/dev/null 2>&1 || true
+    fi
+    "$VIRSH_BIN" --connect "$VIRSH_URI" undefine "$BUILD_IMAGE_DOMAIN" >/dev/null 2>&1 || true
+  fi
+
+  log_info "creating throwaway overlay from $(basename "$master")"
+  qemu-img create -f qcow2 -F qcow2 -b "$(realpath --relative-to="$build_dir" "$master")" \
+    "$overlay" "$VM_DISK_SIZE" >/dev/null
+  grant_libvirt_qemu_access "$overlay" rw-
+  enable_cloud_init_in_path "$overlay"
+
+  user_data="$seed_dir/user-data"
+  {
+    printf '#cloud-config\n'
+    printf 'package_update: true\n'
+    printf 'packages:\n'
+    printf '  - frr\n'
+    printf '  - frr-pythontools\n'
+    printf '  - openvswitch-switch\n'
+    printf '  - lldpd\n'
+    printf '  - tcpdump\n'
+    printf 'runcmd:\n'
+    printf '  - sed -i "s/^bgpd=no/bgpd=yes/" /etc/frr/daemons || true\n'
+    printf '  - systemctl enable frr openvswitch-switch lldpd 2>/dev/null || true\n'
+    printf 'power_state:\n'
+    printf '  mode: poweroff\n'
+    printf '  message: image build complete\n'
+    printf '  timeout: 60\n'
+  } > "$user_data"
+  printf 'instance-id: %s-build\n' "$BUILD_IMAGE_DOMAIN" > "$seed_dir/meta-data"
+  printf 'local-hostname: %s\n' "$BUILD_IMAGE_DOMAIN" >> "$seed_dir/meta-data"
+  : > "$seed_dir/network-config"
+  xorriso -as mkisofs -quiet -output "$seed_dir/seed.iso" -volid "$VM_SEED_VOLID" \
+    -joliet -rock "$user_data" "$seed_dir/meta-data" "$seed_dir/network-config" >/dev/null
+  grant_libvirt_qemu_access "$seed_dir/seed.iso" r--
+
+  uuid="$(uuidgen 2>/dev/null || true)"
+  xml="$build_dir/domain.xml"
+  {
+    printf '<domain type=%s>\n' "'kvm'"
+    printf '  <name>%s</name>\n' "$BUILD_IMAGE_DOMAIN"
+    [[ -n "$uuid" ]] && printf '  <uuid>%s</uuid>\n' "$uuid"
+    printf '  <memory unit=%s>1024</memory>\n' "'MiB'"
+    printf '  <vcpu placement=%s>2</vcpu>\n' "'static'"
+    printf '  <os><type arch=%s machine=%s>hvm</type><boot dev=%s/></os>\n' \
+      "'x86_64'" "'$QEMU_MACHINE'" "'hd'"
+    printf '  <features><acpi/><apic/></features>\n'
+    printf '  <cpu mode=%s check=%s/>\n' "'host-passthrough'" "'none'"
+    printf '  <clock offset=%s/>\n' "'utc'"
+    printf '  <on_poweroff>destroy</on_poweroff><on_reboot>restart</on_reboot><on_crash>destroy</on_crash>\n'
+    printf '  <devices>\n'
+    printf '    <disk type=%s device=%s><driver name=%s type=%s/><source file=%s/><target dev=%s bus=%s/></disk>\n' \
+      "'file'" "'disk'" "'qemu'" "'qcow2'" "'$(xml_escape "$overlay")'" "'vda'" "'virtio'"
+    printf '    <disk type=%s device=%s><driver name=%s type=%s/><source file=%s/><target dev=%s bus=%s/><readonly/></disk>\n' \
+      "'file'" "'cdrom'" "'qemu'" "'raw'" "'$(xml_escape "$seed_dir/seed.iso")'" "'sda'" "'sata'"
+    printf '    <interface type=%s><source network=%s/><model type=%s/></interface>\n' \
+      "'network'" "'default'" "'virtio'"
+    printf '    <serial type=%s><source mode=%s path=%s/><target port=%s/></serial>\n' \
+      "'unix'" "'bind'" "'$(xml_escape "$CONSOLE_DIR/$BUILD_IMAGE_DOMAIN.sock")'" "'0'"
+    printf '    <graphics type=%s listen=%s autoport=%s/>\n' "'vnc'" "'127.0.0.1'" "'yes'"
+    printf '  </devices>\n'
+    printf '</domain>\n'
+  } > "$xml"
+
+  log_info "booting $BUILD_IMAGE_DOMAIN to install frr/openvswitch/lldpd (NAT uplink)"
+  "$VIRSH_BIN" --connect "$VIRSH_URI" define "$xml" >/dev/null
+  "$VIRSH_BIN" --connect "$VIRSH_URI" start "$BUILD_IMAGE_DOMAIN" >/dev/null
+  if [[ "$GRAPHICS_TYPE" == "none" ]]; then :; fi
+
+  while [[ "$waited" -lt "$BUILD_IMAGE_TIMEOUT_SEC" ]]; do
+    if ! domain_is_running "$BUILD_IMAGE_DOMAIN"; then
+      break
+    fi
+    sleep 10
+    waited=$((waited + 10))
+    if (( waited % 120 == 0 )); then
+      log_info "still building (${waited}s / ${BUILD_IMAGE_TIMEOUT_SEC}s)"
+    fi
+  done
+
+  if domain_is_running "$BUILD_IMAGE_DOMAIN"; then
+    log_error "image build timed out after ${BUILD_IMAGE_TIMEOUT_SEC}s"
+    log_info "console: virsh console $BUILD_IMAGE_DOMAIN (socket $CONSOLE_DIR/$BUILD_IMAGE_DOMAIN.sock)"
+    return 1
+  fi
+
+  "$VIRSH_BIN" --connect "$VIRSH_URI" undefine "$BUILD_IMAGE_DOMAIN" >/dev/null 2>&1 || true
+  if [[ "$existed" == "true" ]]; then :; fi
+  rm -f "$CONSOLE_DIR/$BUILD_IMAGE_DOMAIN.sock"
+
+  log_info "converting build overlay -> $IMAGES_DIR/$out_name"
+  qemu-img convert -O qcow2 "$overlay" "$IMAGES_DIR/$out_name.tmp" \
+    && mv "$IMAGES_DIR/$out_name.tmp" "$IMAGES_DIR/$out_name"
+  chmod 0444 "$IMAGES_DIR/$out_name"
+  rm -rf "$build_dir"
+  record_master_checksum "" >/dev/null 2>&1 || true
+  log_success "network appliance base ready: $IMAGES_DIR/$out_name"
+  log_event "[IMAGE] baked $out_name from $(basename "$master")"
+}
+
+# ------------------------------- Commands -----------------------------------
+cmd_doctor() {
+  local rc=0 host image mode slot_path
+  local -A seen_images=()
+  log_info "== host =="
+  host_doctor || rc=1
+  log_info "== capacity =="
+  check_host_capacity || rc=1
+  log_info "== BMC =="
+  bmc_doctor || rc=1
+  log_info "== config =="
+  config_validate || rc=1
+  log_info "== vendor slots =="
+  for host in "${VM_LIST[@]}"; do
+    if slot_path="$(image_slot_missing "$host")"; then
+      if [[ -n "${VM_IMAGE_FALLBACK[$host]:-}" ]]; then
+        log_warn "vendor image absent for $host: $slot_path (fallback active: ${VM_IMAGE_FALLBACK[$host]})"
+        log_info "drop the appliance qcow2 at that path and rebuild to switch nodes with zero code changes"
+      else
+        log_warn "base image absent for $host: $slot_path"
+        rc=1
+      fi
+    else
+      log_success "image present: $host -> $(master_image_path "$host")"
+    fi
+  done
+  log_info "== base image =="
+  for host in "${VM_LIST[@]}"; do
+    image="$(master_image_path "$host")"
+    if [[ -n "${seen_images[$image]:-}" ]]; then continue; fi
+    seen_images["$image"]=1
+    if [[ ! -r "$image" ]]; then
+      log_error "base image missing or unreadable: $image"
+      rc=1
+      continue
+    fi
+    mode="$(stat -c '%a' "$image" 2>/dev/null || printf '000')"
+    if (( (8#$mode & 8#222) != 0 )); then
+      log_error "base image has write permission bits: $image (mode $mode)"
+      log_info "remediation: sudo chmod 0444 '$image'"
+      rc=1
+    fi
+    assert_master_unchanged "$host" || rc=1
+  done
+  return "$rc"
+}
+
+cmd_build() {
+  local host target image
+  local -a hosts=()
+  local -A seen_images=()
+  mapfile -t hosts < <(target_hosts)
+  ensure_runtime_dirs
+  config_validate
+  for host in "${hosts[@]}"; do
+    if [[ -n "${BOOT_MODE_OVERRIDE:-}" ]]; then
+      VM_BOOT_MODE[$host]="$BOOT_MODE_OVERRIDE"
+    fi
+  done
+  for host in "${hosts[@]}"; do
+    image="$(master_image_path "$host")"
+    [[ -n "${seen_images[$image]:-}" ]] && continue
+    seen_images["$image"]=1
+    require_base_image "$host" || return 1
+    if [[ ! -r "$(master_checksum_file "$host")" ]]; then
+      record_master_checksum "$host"
+    else
+      assert_master_unchanged "$host" || return 1
+    fi
+  done
+  net_setup
+  for host in "${hosts[@]}"; do
+    log_info "==> building $host"
+    ensure_ssh_key "$host"
+    ensure_overlay "$host"
+    enable_cloud_init_in_overlay "$host"
+    create_seed_iso "$host"
+    define_domain "$host"
+  done
+  target="$(target_name)"
+  bmc_register "$target"
+  bmc_start "$target"
+  if sushy_running; then sushy_reload; fi
+  for host in "${hosts[@]}"; do
+    assert_master_unchanged "$host"
+  done
+  log_event "[BUILD] $target complete"
+}
+
+cmd_start() {
+  local host
+  local -a hosts=()
+  mapfile -t hosts < <(target_hosts)
+  net_setup
+  for host in "${hosts[@]}"; do
+    if domain_is_running "$host"; then
+      log_info "$host already running"
+      continue
+    fi
+    rebase_overlay "$host"
+    "$VIRSH_BIN" --connect "$VIRSH_URI" start "$host" >/dev/null
+    log_event "[START] $host"
+  done
+}
+
+cmd_stop() {
+  local host waited=0 all_stopped
+  local -a hosts=() running=()
+  mapfile -t hosts < <(target_hosts)
+  for host in "${hosts[@]}"; do
+    if domain_is_running "$host"; then
+      running+=("$host")
+      "$VIRSH_BIN" --connect "$VIRSH_URI" shutdown "$host" >/dev/null 2>&1 || true
+      log_info "shutdown requested: $host"
+    fi
+  done
+  if [[ ${#running[@]} -eq 0 ]]; then
+    log_info "no running VMs in scope"
+    return 0
+  fi
+  while [[ "$waited" -lt "$STOP_TIMEOUT_SEC" ]]; do
+    all_stopped=true
+    for host in "${running[@]}"; do
+      if domain_is_running "$host"; then all_stopped=false; fi
+    done
+    if [[ "$all_stopped" == "true" ]]; then break; fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  for host in "${running[@]}"; do
+    if domain_is_running "$host"; then
+      log_warn "forcing off after ${STOP_TIMEOUT_SEC}s: $host"
+      "$VIRSH_BIN" --connect "$VIRSH_URI" destroy "$host" >/dev/null 2>&1 || true
+    fi
+  done
+  log_event "[STOP] scope complete: $(target_name)"
+}
+
+cmd_reboot() {
+  local host
+  local -a hosts=() stopped=()
+  mapfile -t hosts < <(target_hosts)
+  for host in "${hosts[@]}"; do
+    if domain_is_running "$host"; then
+      "$VIRSH_BIN" --connect "$VIRSH_URI" reboot "$host" >/dev/null
+      log_event "[REBOOT] $host"
+    else
+      stopped+=("$host")
+    fi
+  done
+  for host in "${stopped[@]}"; do
+    rebase_overlay "$host" || return 1
+  done
+  cmd_start
+}
+
+cmd_reset() {
+  local host target image
+  local -a hosts=()
+  local -A seen_images=()
+  mapfile -t hosts < <(target_hosts)
+  target="$(target_name)"
+  confirm_destructive "reset of $target" || { log_info "reset aborted"; return 0; }
+
+  # Preflight every base image and checksum before deleting an overlay. A
+  # missing/renamed base must not leave the lab with unrecoverable guests.
+  for host in "${hosts[@]}"; do
+    image="$(master_image_path "$host")"
+    [[ -n "${seen_images[$image]:-}" ]] && continue
+    seen_images["$image"]=1
+    require_base_image "$host" || return 1
+    if [[ -r "$(master_checksum_file "$host")" ]]; then
+      assert_master_unchanged "$host" || return 1
+    else
+      record_master_checksum "$host"
+    fi
+  done
+
+  net_setup
+  for host in "${hosts[@]}"; do
+    if domain_exists "$host"; then
+      if domain_is_running "$host"; then
+        "$VIRSH_BIN" --connect "$VIRSH_URI" destroy "$host" >/dev/null 2>&1 || true
+      fi
+      # Keep the definition so the domain UUID (and therefore the sushy
+      # allow-list) survives the reset; define_domain refreshes it below.
+    fi
+    rm -f "$STATE_DIR/nvram/${host}_VARS.fd"
+    delete_overlay "$host"
+    ensure_ssh_key "$host"
+    ensure_overlay "$host"
+    enable_cloud_init_in_overlay "$host"
+    create_seed_iso "$host"
+    define_domain "$host"
+    "$VIRSH_BIN" --connect "$VIRSH_URI" start "$host" >/dev/null
+    log_event "[RESET] $host recreated from $(master_image_path "$host")"
+  done
+  for host in "${hosts[@]}"; do assert_master_unchanged "$host" || return 1; done
+  bmc_register "$target"
+  bmc_start "$target"
+  if sushy_running; then sushy_reload; fi
+  cmd_provision
+  cmd_smoke_check
+}
+
+cmd_destroy() {
+  local host target
+  local -a hosts=()
+  mapfile -t hosts < <(target_hosts)
+  target="$(target_name)"
+  confirm_destructive "destroy of $target" || { log_info "destroy aborted"; return 0; }
+  for host in "${hosts[@]}"; do
+    if domain_exists "$host"; then
+      if domain_is_running "$host"; then
+        "$VIRSH_BIN" --connect "$VIRSH_URI" destroy "$host" >/dev/null 2>&1 || true
+      fi
+      "$VIRSH_BIN" --connect "$VIRSH_URI" undefine "$host" --nvram >/dev/null 2>&1 \
+        || "$VIRSH_BIN" --connect "$VIRSH_URI" undefine "$host" >/dev/null 2>&1 || true
+      log_info "domain removed: $host"
+    fi
+    delete_overlay "$host" || true
+    rm -f "$STATE_DIR/nvram/${host}_VARS.fd" "$XML_DIR/${host}.xml"
+    rm -rf "${SEED_DIR:?}/$host" "${STATE_DIR:?}/mnt-$host"
+    rm -f "$KEY_DIR/${host}_rsa" "$KEY_DIR/${host}_rsa.pub"
+    rm -f "$CONSOLE_DIR/$host.sock"
+  done
+  bmc_unregister "$target"
+  if [[ -z "$HOST_FILTER" ]]; then
+    net_teardown
+    rm -rf "${XML_DIR:?}" "${SEED_DIR:?}"
+    rm -rf "${STATE_DIR:?}"/mnt-*
+    sushy_cleanup
+  elif sushy_running; then
+    # Drop the destroyed host from the shared Redfish allow-list.
+    sushy_reload
+  fi
+  log_event "[DESTROY] $target complete"
+}
+
+cmd_provision() {
+  local host script remote nets packages
+  local -a hosts=()
+  mapfile -t hosts < <(target_hosts)
+  script="$PROFILES_DIR/$ACTIVE_PROFILE/provision.sh"
+  if [[ ! -r "$script" ]]; then
+    log_error "profile provision script missing: $script"
+    return 1
+  fi
+  for host in "${hosts[@]}"; do
+    wait_for_ssh "$host" "$PROVISION_WAIT_SEC"
+    remote="/tmp/dc3-provision-${host}.sh"
+    scp_to "$host" "$script" "$remote"
+    nets="$(vm_nets_array "$host" | paste -sd, -)"
+    packages="${PROFILE_PACKAGES[*]:-}"
+    log_info "provisioning $host (${VM_ROLE[$host]}, profile $ACTIVE_PROFILE)"
+    if ! ssh_run "$host" "sudo -n env HOST=$(shell_quote "$host") ROLE=$(shell_quote "${VM_ROLE[$host]}") IP=$(shell_quote "${VM_IP[$host]}") NETS=$(shell_quote "$nets") PROFILE=$(shell_quote "$ACTIVE_PROFILE") PROFILE_PACKAGES=$(shell_quote "$packages") bash -s" < "$script"; then
+      log_error "provisioning failed on $host"
+      ssh_run "$host" "rm -f $(shell_quote "$remote")" >/dev/null 2>&1 || true
+      return 1
+    fi
+    ssh_run "$host" "rm -f $(shell_quote "$remote")" >/dev/null 2>&1 || true
+    log_success "provisioned $host"
+  done
+}
+
+smoke_ssh_probe() {
+  local host=$1 attempt=0 retries="${SMOKE_RETRIES:-1}" interval="${SMOKE_INTERVAL:-2}"
+  is_uint "$retries" && (( retries > 0 )) || retries=1
+  is_uint "$interval" || interval=2
+  # Waiting for a booting guest is useful; waiting for a deliberately stopped
+  # guest would make smoke-check needlessly slow.
+  domain_is_running "$host" || { ssh_probe "$host"; return; }
+  while (( attempt < retries )); do
+    if ssh_probe "$host"; then return 0; fi
+    attempt=$((attempt + 1))
+    (( attempt < retries )) && sleep "$interval"
+  done
+  return 1
+}
+
+cmd_smoke_check() {
+  local host role ip ssh_state systemd_state bmc_state profile_state
+  local rc=0 failed_units health health_out health_rc
+  local -a hosts=()
+  mapfile -t hosts < <(target_hosts)
+
+  # Columns: HOST | ROLE | OOB_IP | SSH | SYSTEMD | BMC | PROFILE
+  printf '%-14s | %-8s | %-12s | %-5s | %-7s | %-5s | %-7s\n' \
+    "HOST" "ROLE" "OOB_IP" "SSH" "SYSTEMD" "BMC" "PROFILE"
+  printf '%s\n' "---------------------------------------------------------------------------------"
+
+  for host in "${hosts[@]}"; do
+    role="${VM_ROLE[$host]}"
+    ip="${VM_IP[$host]}"
+    ssh_state="FAIL"; systemd_state="FAIL"; bmc_state="FAIL"; profile_state="n/a"
+
+    if smoke_ssh_probe "$host"; then
+      ssh_state="OK"
+      if failed_units="$(ssh_run "$host" 'systemctl --failed --no-legend' 2>/dev/null)"; then
+        if [[ -z "${failed_units//[[:space:]]/}" ]]; then
+          systemd_state="OK"
+        else
+          log_warn "failed systemd units on $host: ${failed_units//$'\n'/, }"
+        fi
+      else
+        log_warn "could not query systemd on $host"
+      fi
+
+      health="$PROFILES_DIR/$ACTIVE_PROFILE/health.sh"
+      if [[ -r "$health" ]]; then
+        profile_state="FAIL"
+        health_rc=0
+        # shellcheck disable=SC1090
+        health_out="$( source "$health"; profile_health_check "$host" "$role" 2>&1 )" || health_rc=$?
+        if [[ "$health_rc" -eq 0 ]]; then
+          profile_state="OK"
+        else
+          log_warn "profile check failed on $host: ${health_out:-unknown}"
+        fi
+      else
+        log_warn "profile health script not found: $health"
+      fi
+    else
+      log_warn "SSH unreachable: $host (${VM_IP[$host]}); key $(ssh_key_path "$host" 2>/dev/null || true)"
+    fi
+
+    if bmc_check_host "$host"; then bmc_state="OK"; fi
+
+    printf '%-14s | %-8s | %-12s | %-5s | %-7s | %-5s | %-7s\n' \
+      "$host" "$role" "$ip" "$ssh_state" "$systemd_state" "$bmc_state" "$profile_state"
+
+    if [[ "$ssh_state" != "OK" || "$systemd_state" != "OK" || "$bmc_state" != "OK" || "$profile_state" == "FAIL" ]]; then
+      rc=1
+    fi
+  done
+
+  if ping -c 1 -W 1 "$(net_gateway_ip oob)" >/dev/null 2>&1; then
+    log_success "OOB gateway $(net_gateway_ip oob) reachable"
+  else
+    log_error "OOB gateway $(net_gateway_ip oob) unreachable"
+    rc=1
+  fi
+  return "$rc"
+}
+
+case "$COMMAND" in
+  build|start|stop|reboot|provision|net-reload|reset|destroy|build-image) lock_lab ;;
+esac
+
+case "$COMMAND" in
+  doctor)      cmd_doctor ;;
+  build)       cmd_build ;;
+  start)       cmd_start ;;
+  stop)        cmd_stop ;;
+  reboot)      cmd_reboot ;;
+  provision)   cmd_provision ;;
+  smoke-check) cmd_smoke_check ;;
+  build-image) cmd_build_image ;;
+  net-reload)  net_reload ;;
+  reset)       cmd_reset ;;
+  destroy)     cmd_destroy ;;
+  "")          usage ;;
+  *)           log_error "unknown command: $COMMAND"; usage >&2; exit 1 ;;
 esac

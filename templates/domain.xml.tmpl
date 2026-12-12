@@ -1,0 +1,29 @@
+<domain type='kvm'>
+  <name>@DOMAIN@</name>
+  @UUID@
+  <memory unit='MiB'>@RAM_MB@</memory>
+  <currentMemory unit='MiB'>@RAM_MB@</currentMemory>
+  <vcpu placement='static'>@VCPU@</vcpu>
+  <os>
+    <type arch='x86_64' machine='@MACHINE@'>hvm</type>
+    @LOADER@
+    @BOOT_ELEMENT@
+  </os>
+  <features><acpi/><apic/></features>
+  <cpu mode='host-passthrough' check='none'/>
+  <clock offset='utc'/>
+  <on_poweroff>destroy</on_poweroff>
+  <on_reboot>restart</on_reboot>
+  <on_crash>destroy</on_crash>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' discard='unmap'/>
+      <source file='@DISK@'/>
+      <target dev='@DISK_TARGET@' bus='@DISK_BUS@'/>
+    </disk>
+@SEED_DISK@
+    @INTERFACES@
+    @SERIAL_SOCKET@
+    @GRAPHICS@
+  </devices>
+</domain>

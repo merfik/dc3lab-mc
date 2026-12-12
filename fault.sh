@@ -1,135 +1,430 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-inject_fault() {
-  local i=$1
-  local action=$2
-  [[ -z "${VMS[$i]}" || -z "$action" ]] && {
-    echo "Usage: sudo $0 fault <1..8> {net-drop|net-restore|net-lag|net-loss|net-corrupt|net-heal|disk-slow|disk-freeze|disk-heal|pause|resume|power-cut|heal-all}"
-    exit 1
-  }
+# Chaos and out-of-band engine. Every mutation is scoped to lab VMs,
+# lab-owned interfaces, and the lab-owned nftables table (inet dc_lab_fault).
+# `reset` is the idempotent cleanup command for all injected state.
 
-  IFS=':' read -r HOST _ <<< "${VMS[$i]}"
-  local MON_SOCK="$PID_DIR/${HOST}.mon"
-  local PID_FILE="$PID_DIR/${HOST}.pid"
-  local TAP="tap-vm${i}"
+LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/config.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/logging.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/host.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/qcow2.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/net.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/ssh.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/bmc.sh"
 
-  [[ ! -S "$MON_SOCK" ]] && echo "[$HOST] is not running." && exit 1
+ARGS=()
+NET_OPT=""
+DRIVER_OPT=""
+DRY_RUN=false
 
-  case "$action" in
-    net-drop)
-      echo "set_link net0 off" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      log_event "[FAULT][$HOST] Virtual NIC link DOWN." ;;
-    net-restore)
-      echo "set_link net0 on" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      log_event "[FAULT][$HOST] Virtual NIC link UP." ;;
-    net-lag)
-      tc qdisc replace dev "$TAP" root netem delay 300ms 75ms distribution normal
-      log_event "[FAULT][$HOST] Injected 300ms ±75ms latency on $TAP." ;;
-    net-loss)
-      tc qdisc replace dev "$TAP" root netem loss 35%
-      log_event "[FAULT][$HOST] Injected 35% packet loss on $TAP." ;;
-    net-corrupt)
-      tc qdisc replace dev "$TAP" root netem corrupt 15%
-      log_event "[FAULT][$HOST] Injected 15% packet corruption on $TAP." ;;
-    net-heal)
-      tc qdisc del dev "$TAP" root 2>/dev/null || true
-      echo "set_link net0 on" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      log_event "[FAULT][$HOST] Healed network impairments on $TAP." ;;
-    disk-slow)
-      echo "block_set_io_throttle disk0 524288 0 0 5 0 0" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      log_event "[FAULT][$HOST] Throttled disk0 to 512KB/s & 5 IOPS." ;;
-    disk-freeze)
-      echo "block_set_io_throttle disk0 1 0 0 1 0 0" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      log_event "[FAULT][$HOST] Froze disk0 I/O." ;;
-    disk-heal)
-      echo "block_set_io_throttle disk0 0 0 0 0 0 0" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      log_event "[FAULT][$HOST] Restored full disk0 I/O." ;;
-    pause)
-      echo "stop" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      log_event "[FAULT][$HOST] vCPU execution PAUSED." ;;
-    resume)
-      echo "cont" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      log_event "[FAULT][$HOST] vCPU execution RESUMED." ;;
-    power-cut)
-      echo "quit" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      rm -f "$PID_FILE" "$MON_SOCK"
-      delete_vm_taps "$i"
-      log_event "[FAULT][$HOST] Hard power cut executed!" ;;
-    heal-all)
-      tc qdisc del dev "$TAP" root 2>/dev/null || true
-      echo "set_link net0 on" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      echo "block_set_io_throttle disk0 0 0 0 0 0 0" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      echo "cont" | socat - UNIX-CONNECT:"$MON_SOCK" >/dev/null
-      log_event "[FAULT][$HOST] All faults cleared." ;;
-    *)
-      echo "Unknown fault: $action" && exit 1 ;;
-  esac
+usage() {
+  cat <<'EOF'
+Usage: fault.sh <command> [args] [--net <logical_net>] [--driver vbmc|sushy|virsh] [--dry-run]
+
+Commands:
+  net-lag <host> <ms> [jitter_ms] [--net <net>]   Add netem delay to a VM NIC
+  net-loss <host> <percent> [--net <net>]          Add netem packet loss
+  net-drop <host> [--net <net>]                    Drop 100% (default: fabric/workload)
+  partition <netA> <netB>                          Drop traffic between two bridges
+  disk-slow <host> <read_iops> <write_iops>        Throttle VM disk via blkdeviotune
+  power-cut <host> [--driver vbmc|sushy|virsh]     Immediate hard power off
+  bmc-reset <host> [--driver vbmc|sushy]           Out-of-band hard reset
+  boot-dev <host> <disk|pxe|cdrom> [--driver ...]  Set next boot device out-of-band
+  status                                          Show active faults and BMC state
+  reset                                           Remove all lab faults/limits
+
+Logical networks: oob transit path-a path-b (wan)
+
+Options:
+  --dry-run    Print what would be executed without making changes
+
+Note: tc netem is applied to the host end of the tap device, so it shapes
+host-to-guest egress. Reply/guest-originated traffic is not delayed or lost.
+EOF
 }
 
-heal_running_vms() {
-  for i in {1..8}; do
-    IFS=':' read -r HOST _ <<< "${VMS[$i]}"
-    if [[ -S "$PID_DIR/${HOST}.mon" ]]; then
-      inject_fault "$i" heal-all >/dev/null 2>&1 || true
-    fi
+parse_opts() {
+  ARGS=()
+  NET_OPT=""
+  DRIVER_OPT=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --net)
+        [[ $# -ge 2 ]] || die "--net requires a value"
+        NET_OPT=$2; shift 2 ;;
+      --driver)
+        [[ $# -ge 2 ]] || die "--driver requires a value"
+        DRIVER_OPT=$2; shift 2 ;;
+      --)
+        shift; ARGS+=("$@"); break ;;
+      -*)
+        die "unknown option: $1" ;;
+      *)
+        ARGS+=("$1"); shift ;;
+    esac
   done
 }
 
-run_chaos() {
-  local scenario=$1
-  local duration=${2:-60}
-  local CAMPAIGN_LOG="$LOG_DIR/chaos-${scenario}-$(date +%Y%m%d-%H%M%S).log"
-
-  trap 'log_event "[CHAOS] Interrupted — healing all running VMs..."; heal_running_vms; exit 130' INT TERM
-
-  log_event "[CHAOS] Starting '$scenario' for ${duration}s (log: $CAMPAIGN_LOG)..."
-
-  case "$scenario" in
-    split-brain)
-      inject_fault 1 net-drop | tee -a "$CAMPAIGN_LOG"
-      inject_fault 2 net-drop | tee -a "$CAMPAIGN_LOG"
-      sleep "$duration"
-      inject_fault 1 net-restore | tee -a "$CAMPAIGN_LOG"
-      inject_fault 2 net-restore | tee -a "$CAMPAIGN_LOG"
-      ;;
-    degraded-node)
-      inject_fault 2 net-lag | tee -a "$CAMPAIGN_LOG"
-      inject_fault 2 disk-slow | tee -a "$CAMPAIGN_LOG"
-      sleep $((duration / 2))
-      inject_fault 2 power-cut | tee -a "$CAMPAIGN_LOG"
-      sleep $((duration / 2))
-      net_up
-      start_vm 2 | tee -a "$CAMPAIGN_LOG"
-      ;;
-    rolling-crash)
-      net_up
-      for id in 1 2 3 4; do
-        inject_fault "$id" power-cut | tee -a "$CAMPAIGN_LOG"
-        sleep 5
-        start_vm "$id" | tee -a "$CAMPAIGN_LOG"
-        sleep $((duration / 4))
-      done
-      ;;
-    random-chaos)
-      local FAULTS=("net-lag" "net-loss" "net-drop" "disk-slow" "pause")
-      local END_TIME=$((SECONDS + duration))
-      while [[ $SECONDS -lt $END_TIME ]]; do
-        local RAND_VM=$(( (RANDOM % 4) + 1 ))
-        local RAND_FAULT=${FAULTS[$((RANDOM % ${#FAULTS[@]}))]}
-        if [[ -S "$PID_DIR/vm${RAND_VM}.mon" ]]; then
-          inject_fault "$RAND_VM" "$RAND_FAULT" | tee -a "$CAMPAIGN_LOG"
-          sleep 10
-          inject_fault "$RAND_VM" heal-all | tee -a "$CAMPAIGN_LOG"
-        fi
-        sleep 5
-      done
-      ;;
-    *)
-      trap - INT TERM
-      echo "Usage: sudo $0 chaos {split-brain|degraded-node|rolling-crash|random-chaos} [sec]"
-      exit 1 ;;
-  esac
-
-  trap - INT TERM
-  log_event "[CHAOS] Scenario '$scenario' complete."
+require_arg() {
+  local index=$1 name=$2
+  if [[ -z "${ARGS[$index]:-}" ]]; then
+    log_error "missing argument: $name"
+    usage >&2
+    return 1
+  fi
 }
+
+is_percent() { [[ "${1:-}" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
+
+validate_percent() {
+  local value=${1%\%}
+  is_percent "$value" || { log_error "invalid percentage: $1"; return 1; }
+  if awk -v v="$value" 'BEGIN { exit !(v >= 0 && v <= 100) }'; then :; else
+    log_error "percentage must be 0..100: $1"; return 1
+  fi
+  printf '%s\n' "$value"
+}
+
+resolve_net() {
+  local host=$1 requested=${2:-} mode=${3:-impair} net
+  vm_require "$host"
+  if [[ -n "$requested" ]]; then
+    net_in_list "$requested" || { log_error "unknown network: $requested"; return 1; }
+    vm_has_net "$host" "$requested" || { log_error "$host is not attached to $requested"; return 1; }
+    printf '%s\n' "$requested"
+    return 0
+  fi
+  for net in path-a path-b transit oob; do
+    if vm_has_net "$host" "$net"; then
+      if [[ "$mode" == "drop" && "$net" == "oob" ]]; then
+        log_error "refusing to drop OOB by default; pass --net oob explicitly"
+        return 1
+      fi
+      printf '%s\n' "$net"
+      return 0
+    fi
+  done
+  log_error "no usable network attached to $host"
+  return 1
+}
+
+iface_for() {
+  local host=$1 net=$2
+  vm_iface_for_net "$host" "$net"
+}
+
+cmd_net_lag() {
+  local host ms jitter net iface
+  require_arg 0 host; require_arg 1 delay_ms
+  host=${ARGS[0]}; ms=${ARGS[1]}; jitter=${ARGS[2]:-0}
+  is_uint "$ms" || die "delay must be an integer number of ms"
+  is_uint "$jitter" || die "jitter must be an integer number of ms"
+  net="$(resolve_net "$host" "${NET_OPT:-}" impair)"
+  iface="$(iface_for "$host" "$net")"
+  require_cmd tc
+  local -a tc_args=(qdisc replace dev "$iface" root netem delay "${ms}ms")
+  if [[ "$jitter" -gt 0 ]]; then tc_args+=("${jitter}ms" distribution normal); fi
+  if [[ "$DRY_RUN" == "true" ]]; then
+    log_info "[DRY-RUN] Would apply: tc ${tc_args[*]}"
+    return 0
+  fi
+  tc "${tc_args[@]}"
+  log_event "[FAULT][$host] net-lag ${ms}ms±${jitter}ms on $net ($iface)"
+}
+
+cmd_net_loss() {
+  local host percent net iface
+  require_arg 0 host; require_arg 1 percent
+  host=${ARGS[0]}; percent="$(validate_percent "${ARGS[1]}")"
+  net="$(resolve_net "$host" "${NET_OPT:-}" impair)"
+  iface="$(iface_for "$host" "$net")"
+  require_cmd tc
+  if [[ "$DRY_RUN" == "true" ]]; then
+    log_info "[DRY-RUN] Would apply: tc qdisc replace dev $iface root netem loss ${percent}%"
+    return 0
+  fi
+  tc qdisc replace dev "$iface" root netem loss "${percent}%"
+  log_event "[FAULT][$host] net-loss ${percent}% on $net ($iface)"
+}
+
+cmd_net_drop() {
+  local host net iface
+  require_arg 0 host
+  host=${ARGS[0]}
+  net="$(resolve_net "$host" "${NET_OPT:-}" drop)"
+  iface="$(iface_for "$host" "$net")"
+  require_cmd tc
+  if [[ "$DRY_RUN" == "true" ]]; then
+    log_info "[DRY-RUN] Would apply: tc qdisc replace dev $iface root netem loss 100%"
+    return 0
+  fi
+  tc qdisc replace dev "$iface" root netem loss 100%
+  log_event "[FAULT][$host] net-drop 100% on $net ($iface)"
+}
+
+rule_exists() {
+  local iif=$1 oif=$2
+  nft list chain inet "$NFT_FAULT_TABLE" forward 2>/dev/null \
+    | grep -F "iifname \"$iif\" oifname \"$oif\"" >/dev/null
+}
+
+cmd_partition() {
+  local net_a net_b bridge_a bridge_b batch=""
+  require_arg 0 netA; require_arg 1 netB
+  net_a=${ARGS[0]}; net_b=${ARGS[1]}
+  net_in_list "$net_a" || die "unknown network: $net_a"
+  net_in_list "$net_b" || die "unknown network: $net_b"
+  [[ "$net_a" != "$net_b" ]] || die "partition requires two different networks"
+  bridge_a="${NET_BRIDGE[$net_a]}"
+  bridge_b="${NET_BRIDGE[$net_b]}"
+  if ! ip link show "$bridge_a" >/dev/null 2>&1; then
+    log_warn "bridge $bridge_a for network $net_a does not exist; partition may not work"
+  fi
+  if ! ip link show "$bridge_b" >/dev/null 2>&1; then
+    log_warn "bridge $bridge_b for network $net_b does not exist; partition may not work"
+  fi
+  require_cmd nft
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    if ! nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
+      log_info "[DRY-RUN] Would create: nft add table inet $NFT_FAULT_TABLE"
+      log_info "[DRY-RUN] Would create: nft add chain inet $NFT_FAULT_TABLE forward { type filter hook forward priority -10; policy accept; }"
+    fi
+    if ! rule_exists "$bridge_a" "$bridge_b"; then
+      log_info "[DRY-RUN] Would add: nft add rule inet $NFT_FAULT_TABLE forward iifname \"$bridge_a\" oifname \"$bridge_b\" drop"
+    fi
+    if ! rule_exists "$bridge_b" "$bridge_a"; then
+      log_info "[DRY-RUN] Would add: nft add rule inet $NFT_FAULT_TABLE forward iifname \"$bridge_b\" oifname \"$bridge_a\" drop"
+    fi
+    return 0
+  fi
+
+  if ! nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
+    nft add table inet "$NFT_FAULT_TABLE"
+    nft "add chain inet $NFT_FAULT_TABLE forward { type filter hook forward priority -10; policy accept; }"
+  fi
+  if ! rule_exists "$bridge_a" "$bridge_b"; then
+    batch+="add rule inet $NFT_FAULT_TABLE forward iifname \"$bridge_a\" oifname \"$bridge_b\" drop"$'\n'
+  fi
+  if ! rule_exists "$bridge_b" "$bridge_a"; then
+    batch+="add rule inet $NFT_FAULT_TABLE forward iifname \"$bridge_b\" oifname \"$bridge_a\" drop"$'\n'
+  fi
+  if [[ -n "$batch" ]]; then
+    printf '%s' "$batch" | nft -f -
+  fi
+  log_event "[FAULT] partition $net_a <-> $net_b ($bridge_a / $bridge_b)"
+}
+
+cmd_disk_slow() {
+  local host read_iops write_iops
+  require_arg 0 host; require_arg 1 read_iops; require_arg 2 write_iops
+  host=${ARGS[0]}; read_iops=${ARGS[1]}; write_iops=${ARGS[2]}
+  vm_require "$host"
+  is_uint "$read_iops" || die "read_iops must be an integer"
+  is_uint "$write_iops" || die "write_iops must be an integer"
+  domain_is_running "$host" || die "$host is not running"
+  require_cmd "$VIRSH_BIN"
+  if [[ "$DRY_RUN" == "true" ]]; then
+    log_info "[DRY-RUN] Would apply: $VIRSH_BIN --connect $VIRSH_URI blkdeviotune $host $VM_DISK_TARGET --read-iops-sec $read_iops --write-iops-sec $write_iops"
+    return 0
+  fi
+  "$VIRSH_BIN" --connect "$VIRSH_URI" blkdeviotune "$host" "$VM_DISK_TARGET" \
+    --read-iops-sec "$read_iops" --write-iops-sec "$write_iops" >/dev/null
+  log_event "[FAULT][$host] disk-slow read=${read_iops}iops write=${write_iops}iops on $VM_DISK_TARGET"
+}
+
+validate_driver() {
+  local driver=${1:-} allowed=$2
+  [[ -n "$driver" ]] || return 0
+  case ",$allowed," in
+    *",$driver,"*) printf '%s\n' "$driver" ;;
+    *) log_error "unsupported driver: $driver (allowed: $allowed)"; return 1 ;;
+  esac
+}
+
+cmd_power_cut() {
+  local host driver
+  require_arg 0 host
+  host=${ARGS[0]}
+  vm_require "$host"
+  driver="$(validate_driver "${DRIVER_OPT:-}" "vbmc,sushy,virsh")" || return 1
+  if [[ -z "$driver" ]]; then
+    driver="$(bmc_primary_driver "$host")"
+  fi
+  if [[ "$driver" == "virsh" ]]; then
+    domain_exists "$host" || die "libvirt domain not defined: $host"
+  fi
+  if [[ "$DRY_RUN" == "true" ]]; then
+    log_info "[DRY-RUN] Would execute: bmc_power_off $host $driver"
+    return 0
+  fi
+  bmc_power_off "$host" "$driver"
+}
+
+cmd_bmc_reset() {
+  local host driver
+  require_arg 0 host
+  host=${ARGS[0]}
+  vm_require "$host"
+  driver="$(validate_driver "${DRIVER_OPT:-}" "vbmc,sushy")" || return 1
+  if [[ -z "$driver" ]]; then
+    driver="$(bmc_primary_driver "$host")"
+    case "$driver" in vbmc|sushy) ;; *) die "bmc-reset requires --driver vbmc|sushy";; esac
+  fi
+  if [[ "$DRY_RUN" == "true" ]]; then
+    log_info "[DRY-RUN] Would execute: bmc_power_reset $host $driver"
+    return 0
+  fi
+  bmc_power_reset "$host" "$driver"
+}
+
+cmd_boot_dev() {
+  local host device driver
+  require_arg 0 host; require_arg 1 device
+  host=${ARGS[0]}; device=${ARGS[1]}
+  vm_require "$host"
+  case "$device" in disk|pxe|cdrom) ;; *) die "boot device must be disk|pxe|cdrom";; esac
+  driver="$(validate_driver "${DRIVER_OPT:-}" "vbmc,sushy")" || return 1
+  if [[ -z "$driver" ]]; then
+    driver="$(bmc_primary_driver "$host")"
+    case "$driver" in vbmc|sushy) ;; *) die "boot-dev requires --driver vbmc|sushy";; esac
+  fi
+  if [[ "$DRY_RUN" == "true" ]]; then
+    log_info "[DRY-RUN] Would execute: bmc_boot_dev $host $device $driver"
+    return 0
+  fi
+  bmc_boot_dev "$host" "$device" "$driver"
+}
+
+cmd_status() {
+  local host net iface out state
+  printf '== VMs ==\n'
+  for host in "${VM_LIST[@]}"; do
+    state="$(domain_state "$host")"
+    printf '%-12s %s\n' "$host" "$state"
+  done
+
+  printf '\n== tc qdiscs (lab interfaces) ==\n'
+  if command -v tc >/dev/null 2>&1; then
+    for host in "${VM_LIST[@]}"; do
+      while IFS= read -r net; do
+        [[ -z "$net" ]] && continue
+        iface="$(vm_iface_for_net "$host" "$net" 2>/dev/null || true)"
+        [[ -n "$iface" ]] || continue
+        out="$(tc qdisc show dev "$iface" 2>/dev/null || true)"
+        if [[ -n "$out" ]]; then printf '%s (%s/%s):\n%s\n' "$host" "$net" "$iface" "$out"; fi
+      done < <(vm_nets_array "$host")
+    done
+  else
+    log_warn "tc not installed"
+  fi
+
+  printf '\n== inet %s ==\n' "$NFT_FAULT_TABLE"
+  if command -v nft >/dev/null 2>&1; then
+    nft list table inet "$NFT_FAULT_TABLE" 2>/dev/null || printf 'no partition rules\n'
+  else
+    log_warn "nft not installed"
+  fi
+
+  printf '\n== disk throttles ==\n'
+  for host in "${VM_LIST[@]}"; do
+    if domain_is_running "$host"; then
+      printf '%s: ' "$host"
+      "$VIRSH_BIN" --connect "$VIRSH_URI" blkdeviotune "$host" "$VM_DISK_TARGET" 2>/dev/null \
+        | tr '\n' ' ' || true
+      printf '\n'
+    fi
+  done
+
+  printf '\n== BMC ==\n'
+  bmc_status
+}
+
+cmd_reset() {
+  local host net iface
+  if [[ "$DRY_RUN" == "true" ]]; then
+    if command -v nft >/dev/null 2>&1 && nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
+      log_info "[DRY-RUN] Would delete: nft delete table inet $NFT_FAULT_TABLE"
+    fi
+    for host in "${VM_LIST[@]}"; do
+      while IFS= read -r net; do
+        [[ -z "$net" ]] && continue
+        iface="$(vm_iface_for_net "$host" "$net" 2>/dev/null || true)"
+        [[ -n "$iface" ]] || continue
+        if command -v tc >/dev/null 2>&1; then
+          log_info "[DRY-RUN] Would delete: tc qdisc del dev $iface root"
+        fi
+      done < <(vm_nets_array "$host")
+      if domain_is_running "$host"; then
+        log_info "[DRY-RUN] Would reset: $VIRSH_BIN --connect $VIRSH_URI blkdeviotune $host $VM_DISK_TARGET --read-iops-sec 0 --write-iops-sec 0"
+        log_info "[DRY-RUN] Would reset: $VIRSH_BIN --connect $VIRSH_URI blkdeviotune $host $VM_DISK_TARGET --total-bytes-sec 0 --total-iops-sec 0"
+      fi
+    done
+    return 0
+  fi
+  if command -v nft >/dev/null 2>&1 && nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
+    nft delete table inet "$NFT_FAULT_TABLE"
+    log_event "[FAULT] deleted inet $NFT_FAULT_TABLE"
+  fi
+  for host in "${VM_LIST[@]}"; do
+    while IFS= read -r net; do
+      [[ -z "$net" ]] && continue
+      iface="$(vm_iface_for_net "$host" "$net" 2>/dev/null || true)"
+      [[ -n "$iface" ]] || continue
+      if command -v tc >/dev/null 2>&1; then
+        tc qdisc del dev "$iface" root 2>/dev/null || true
+      fi
+    done < <(vm_nets_array "$host")
+    if domain_is_running "$host"; then
+      "$VIRSH_BIN" --connect "$VIRSH_URI" blkdeviotune "$host" "$VM_DISK_TARGET" \
+        --read-iops-sec 0 --write-iops-sec 0 >/dev/null 2>&1 || true
+      "$VIRSH_BIN" --connect "$VIRSH_URI" blkdeviotune "$host" "$VM_DISK_TARGET" \
+        --total-bytes-sec 0 --total-iops-sec 0 >/dev/null 2>&1 || true
+    fi
+  done
+  log_event "[FAULT] reset complete"
+}
+
+# Parse global options first (like --dry-run)
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run)
+      DRY_RUN=true; shift ;;
+    --)
+      shift; break ;;
+    -*)
+      # Unknown global option, stop parsing globals
+      break ;;
+    *)
+      # First non-option is the command
+      break ;;
+  esac
+done
+
+COMMAND=${1:-}
+if [[ $# -gt 0 ]]; then shift; fi
+parse_opts "$@"
+
+case "$COMMAND" in
+  net-lag)   cmd_net_lag ;;
+  net-loss)  cmd_net_loss ;;
+  net-drop)  cmd_net_drop ;;
+  partition) cmd_partition ;;
+  disk-slow) cmd_disk_slow ;;
+  power-cut) cmd_power_cut ;;
+  bmc-reset) cmd_bmc_reset ;;
+  boot-dev)  cmd_boot_dev ;;
+  status)    cmd_status ;;
+  reset)     cmd_reset ;;
+  ""|-h|--help|help) usage ;;
+  *) log_error "unknown command: $COMMAND"; usage >&2; exit 1 ;;
+esac

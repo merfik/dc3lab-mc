@@ -1,0 +1,8 @@
+<network>
+  <name>@NET_NAME@</name>
+  <bridge name='@BRIDGE@' stp='on' delay='0'/>
+  @FORWARD@
+  <ip address='@GATEWAY@' prefix='@PREFIX@'>
+@DHCP@
+  </ip>
+</network>

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Per-machine overrides for the Tier-3 DC lab. Copy to config.local.sh.
+# config.local.sh is sourced before the active profile, so a profile may
+# override values set here. Never commit secrets.
+
+# ------------------------------- Paths --------------------------------------
+# IMAGES_DIR="$LAB_ROOT/images"
+# OVERLAYS_DIR="$LAB_ROOT/overlays"
+# KEY_DIR="$LAB_ROOT/keys"
+# STATE_DIR="$LAB_ROOT/.state"
+
+# ------------------------------- Profile ------------------------------------
+# ACTIVE_PROFILE="tier3-dc"
+
+# ------------------------------- Networking ---------------------------------
+# NET_BRIDGE[oob]="br-dc3-oob"
+# NET_CIDR[oob]="10.255.0.0/24"
+# NET_NAT[oob]=true
+# NET_DHCP[oob]=true
+# NET_ISOLATE=true              # scoped inet dc3_lab rules + Path A/B air-gap
+# NAT_WAN_IF=""                 # empty = detect the default-route interface
+
+# ------------------------------- Topology -----------------------------------
+# Override individual hosts; VM_LIST order defines NIC order and VM_INDEX.
+# VM_LIST=(srv-main-01 srv-standby-01)
+# VM_ROLE[srv-main-01]="node"
+# VM_NETS[srv-main-01]="oob,path-a,path-b"
+# VM_IP[srv-main-01]="10.255.0.11"
+# VM_NET_IP["srv-main-01,path-a"]="10.30.0.31"  # optional; OOB uses VM_IP
+# VM_MAC[srv-main-01]="52:54:00:dc:30:11"
+# VM_VCPU[srv-main-01]=2
+# VM_RAM_MB[srv-main-01]=2048
+# VM_IMAGE[srv-main-01]="master/master.qcow2"   # no slash -> IMAGES_DIR
+# VM_IMAGE_FALLBACK[fw-a]="master/master.qcow2" # used when a vendor slot is empty
+# VM_BOOT_MODE[srv-main-01]="bios"              # bios | uefi | pxe
+
+# ------------------------------- SSH / guest --------------------------------
+# SSH_USER="debian"
+# SSH_KEY_TYPE="rsa"
+# SSH_KEY_BITS=4096
+# SSH_CONNECT_TIMEOUT=3
+# SSH_EXTRA_OPTS=()
+
+# ------------------------------- Dual BMC -----------------------------------
+# BMC_DEFAULT_DRIVER="both"     # vbmc | sushy | both | virsh
+# VM_BMC_DRIVER[srv-main-01]="vbmc"
+# BMC_IPMI_ADDRESS="127.0.0.1"
+# BMC_IPMI_PORT_BASE=6250       # ports 6251..6250+N; must not clash with sibling labs
+# BMC_SUSHY_PORT=8001
+# BMC_USER="admin"
+# BMC_PASS="password"           # disposable lab only
+# BMC_PASS_FILE="$KEY_DIR/bmc.pass"   # preferred; chmod 600
+
+# ------------------------------- OOB console --------------------------------
+# OOB_CONSOLE_BASE_PORT=5000    # telnet ports 5001.. on the OOB bridge IP
+# OOB_CONSOLE_TYPE="ser2net"    # ser2net | socat
+
+# ------------------------------- QEMU/libvirt -------------------------------
+# QEMU_MACHINE="q35"
+# VIRSH_URI="qemu:///system"
+# VM_DISK_SIZE="25G"
+# GRAPHICS_TYPE="vnc"           # vnc | none
+# VNC_LISTEN="127.0.0.1"
+
+# ------------------------------- Host capacity ------------------------------
+# CAPACITY_MIN_CPU=4
+# CAPACITY_MIN_RAM_MB=12288
+
+# ------------------------------- Timing -------------------------------------
+# STOP_TIMEOUT_SEC=60
+# BOOT_WAIT_SEC=180
+# PROVISION_WAIT_SEC=300
+# SMOKE_RETRIES=30
+# SMOKE_INTERVAL=2
