@@ -25,6 +25,8 @@ Commands:
   reboot                 Reboot running VMs, start stopped ones
   provision              Run the active profile's provision.sh over SSH
   smoke-check            SSH, systemd, OOB, BMC, and profile health table
+  status                 Show VM, network, BMC, console, and fault state
+  console <host>         Open OOB serial console (telnet to host shim)
   build-image            Bake images/master-net.qcow2 (FRR/OVS/lldpd) from the Debian base
   net-reload             Re-render active libvirt networks (all VMs stopped)
   reset                  Recreate overlays from the base image, boot, provision, check
@@ -90,6 +92,8 @@ source "$LAB_ROOT/lib/net.sh"
 source "$LAB_ROOT/lib/ssh.sh"
 # shellcheck disable=SC1091
 source "$LAB_ROOT/lib/bmc.sh"
+# shellcheck disable=SC1091
+source "$LAB_ROOT/lib/oob.sh"
 
 COMMAND="${POSITIONAL[0]:-}"
 if [[ ${#POSITIONAL[@]} -gt 1 ]]; then
@@ -437,7 +441,7 @@ cmd_build() {
   target="$(target_name)"
   bmc_register "$target"
   bmc_start "$target"
-  if sushy_running; then sushy_reload; fi
+  oob_console_start || log_warn "OOB console shim not started (socat missing?)"
   for host in "${hosts[@]}"; do
     assert_master_unchanged "$host"
   done
@@ -449,6 +453,7 @@ cmd_start() {
   local -a hosts=()
   mapfile -t hosts < <(target_hosts)
   net_setup
+  oob_console_start || log_warn "OOB console shim not started (ser2net missing?)"
   for host in "${hosts[@]}"; do
     if domain_is_running "$host"; then
       log_info "$host already running"
@@ -583,6 +588,7 @@ cmd_destroy() {
   done
   bmc_unregister "$target"
   if [[ -z "$HOST_FILTER" ]]; then
+    oob_console_stop || true
     net_teardown
     rm -rf "${XML_DIR:?}" "${SEED_DIR:?}"
     rm -rf "${STATE_DIR:?}"/mnt-*
@@ -609,8 +615,13 @@ cmd_provision() {
     scp_to "$host" "$script" "$remote"
     nets="$(vm_nets_array "$host" | paste -sd, -)"
     packages="${PROFILE_PACKAGES[*]:-}"
+    local transit_ip="" path_a_ip="" path_b_ip="" wan_ip=""
+    if vm_has_net "$host" transit 2>/dev/null; then transit_ip="$(vm_net_ip "$host" transit 2>/dev/null || true)"; fi
+    if vm_has_net "$host" path-a 2>/dev/null; then path_a_ip="$(vm_net_ip "$host" path-a 2>/dev/null || true)"; fi
+    if vm_has_net "$host" path-b 2>/dev/null; then path_b_ip="$(vm_net_ip "$host" path-b 2>/dev/null || true)"; fi
+    if vm_has_net "$host" wan 2>/dev/null; then wan_ip="dhcp"; fi
     log_info "provisioning $host (${VM_ROLE[$host]}, profile $ACTIVE_PROFILE)"
-    if ! ssh_run "$host" "sudo -n env HOST=$(shell_quote "$host") ROLE=$(shell_quote "${VM_ROLE[$host]}") IP=$(shell_quote "${VM_IP[$host]}") NETS=$(shell_quote "$nets") PROFILE=$(shell_quote "$ACTIVE_PROFILE") PROFILE_PACKAGES=$(shell_quote "$packages") bash -s" < "$script"; then
+    if ! ssh_run "$host" "sudo -n env HOST=$(shell_quote "$host") ROLE=$(shell_quote "${VM_ROLE[$host]}") IP=$(shell_quote "${VM_IP[$host]}") NETS=$(shell_quote "$nets") PROFILE=$(shell_quote "$ACTIVE_PROFILE") PROFILE_PACKAGES=$(shell_quote "$packages") TRANSIT_IP=$(shell_quote "$transit_ip") PATH_A_IP=$(shell_quote "$path_a_ip") PATH_B_IP=$(shell_quote "$path_b_ip") WAN_IP=$(shell_quote "$wan_ip") FABRIC_ASN_MMR=$(shell_quote "${FABRIC_ASN_MMR:-}") FABRIC_ASN_FW=$(shell_quote "${FABRIC_ASN_FW:-}") FABRIC_ASN_SPINE=$(shell_quote "${FABRIC_ASN_SPINE:-}") FABRIC_ASN_EVPN=$(shell_quote "${FABRIC_ASN_EVPN:-}") FABRIC_VNI_SERVER=$(shell_quote "${FABRIC_VNI_SERVER:-}") FABRIC_VLAN_SERVER=$(shell_quote "${FABRIC_VLAN_SERVER:-}") FW_VIP_PATH_A=$(shell_quote "${FW_VIP_PATH_A:-}") FW_VIP_PATH_B=$(shell_quote "${FW_VIP_PATH_B:-}") FW_VRRP_TRANSIT_VIP=$(shell_quote "${FW_VRRP_TRANSIT_VIP:-}") bash -s" < "$script"; then
       log_error "provisioning failed on $host"
       ssh_run "$host" "rm -f $(shell_quote "$remote")" >/dev/null 2>&1 || true
       return 1
@@ -633,6 +644,51 @@ smoke_ssh_probe() {
     (( attempt < retries )) && sleep "$interval"
   done
   return 1
+}
+
+cmd_status() {
+  local host
+  printf '== VMs ==
+'
+  for host in $(target_hosts); do
+    printf '%-14s %s
+' "$host" "$(domain_state "$host" 2>/dev/null || echo unknown)"
+  done
+  printf '
+== networks ==
+'
+  net_status || true
+  printf '
+== BMC ==
+'
+  bmc_status || true
+  printf '
+== OOB consoles ==
+'
+  oob_console_status || true
+  if command -v nft >/dev/null 2>&1 && sudo -n nft list table inet "$NFT_FAULT_TABLE" >/dev/null 2>&1; then
+    printf '
+== fault table (%s) ==
+' "$NFT_FAULT_TABLE"
+    sudo -n nft list table inet "$NFT_FAULT_TABLE"
+  fi
+}
+
+cmd_console() {
+  local host=${1:-}
+  [[ -n "$host" ]] || { log_error "console requires a host"; return 1; }
+  vm_require "$host"
+  local bind port
+  bind="$(oob_console_bind_ip)"
+  port="$(oob_console_port "$host")"
+  log_info "connecting to $host OOB console at ${bind}:${port} (Ctrl-] then quit to exit)"
+  if command -v telnet >/dev/null 2>&1; then
+    exec telnet "$bind" "$port"
+  elif command -v nc >/dev/null 2>&1; then
+    exec nc "$bind" "$port"
+  else
+    exec socat -,rawer TCP:"$bind":"$port"
+  fi
 }
 
 cmd_smoke_check() {
@@ -720,6 +776,8 @@ case "$COMMAND" in
   reboot)      cmd_reboot ;;
   provision)   cmd_provision ;;
   smoke-check) cmd_smoke_check ;;
+  status)      cmd_status ;;
+  console)     cmd_console "${POSITIONAL[1]:-}" ;;
   build-image) cmd_build_image ;;
   net-reload)  net_reload ;;
   reset)       cmd_reset ;;

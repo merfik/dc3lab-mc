@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Executed inside each guest by: sudo -n env HOST=... ROLE=... ... bash provision.sh
+# Executed inside each guest by lab-manager.sh over SSH.
 set -euo pipefail
 
 : "${HOST:?HOST is required}"
@@ -22,8 +22,7 @@ install_if_available() {
       continue
     fi
     log "installing $pkg"
-    apt-get install -y --no-install-recommends "$pkg" \
-      || log "install failed for $pkg (offline?); continuing"
+    apt-get install -y --no-install-recommends "$pkg" || log "install failed for $pkg (offline?); continuing"
   done
 }
 
@@ -50,32 +49,63 @@ if ! grep -qE "^[^#]*[[:space:]]${HOST}([[:space:]]|$)" /etc/hosts; then
   printf '127.0.1.1 %s\n' "$HOST" >> /etc/hosts
 fi
 
-mkdir -p /etc/dc3-lab
+mkdir -p /etc/dc3-lab /etc/frr
 
 case "$ROLE" in
   main|standby)
-    # Data-plane nodes: FRR + Open vSwitch + LLDP are baked into master-net;
-    # the firewall fallback node installs its stack from the repos.
-    install_if_available frr frr-pythontools openvswitch-switch lldpd keepalived
-    printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-dc3-lab.conf
-    printf 'net.ipv6.conf.all.disable_ipv6=1\n' >> /etc/sysctl.d/90-dc3-lab.conf
+    install_if_available frr frr-pythontools openvswitch-switch lldpd keepalived tcpdump
+    printf 'net.ipv4.ip_forward=1\nnet.ipv6.conf.all.disable_ipv6=1\n' > /etc/sysctl.d/90-dc3-lab.conf
     sysctl -q -p /etc/sysctl.d/90-dc3-lab.conf || true
     if [[ -f /etc/frr/daemons ]]; then
       sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons
       sed -i 's/^ospfd=no/ospfd=yes/' /etc/frr/daemons
       sed -i 's/^zebra=no/zebra=yes/' /etc/frr/daemons
     fi
+    ;;
+  node)
+    install_if_available lldpd tcpdump
+    ;;
+esac
+
+# Basic FRR identity/underlay config (idempotent, conservative). Full EVPN/VXLAN
+# fabric is layered by drills/ops as topology matures.
+asn=""
+case "$HOST" in
+  mmr-*) asn="${FABRIC_ASN_MMR:-65001}" ;;
+  fw-*) asn="${FABRIC_ASN_FW:-65002}" ;;
+  spine-*) asn="${FABRIC_ASN_SPINE:-65003}" ;;
+  leaf-*) asn="${FABRIC_ASN_EVPN:-65100}" ;;
+  *) asn="" ;;
+esac
+rid="$IP"
+if [[ -n "$asn" && -f /etc/frr/daemons ]]; then
+  cat > /etc/frr/frr.conf <<FRR
+frr defaults traditional
+hostname ${HOST}
+log syslog informational
+service integrated-vtysh-config
+!
+router bgp ${asn}
+ bgp router-id ${rid}
+ no bgp ebgp-requires-policy
+ no bgp network import-check
+!
+line vty
+!
+FRR
+  chown frr:frr /etc/frr/frr.conf 2>/dev/null || true
+  chmod 640 /etc/frr/frr.conf || true
+fi
+
+case "$ROLE" in
+  main|standby)
     enable_if_present frr
     enable_if_present openvswitch-switch
     enable_if_present lldpd
     enable_if_present keepalived
     ;;
   node)
-    install_if_available lldpd
     enable_if_present lldpd
-    ;;
-  *)
-    log "unknown role $ROLE"
     ;;
 esac
 
@@ -85,6 +115,9 @@ esac
   printf 'ip=%s\n' "$IP"
   printf 'nets=%s\n' "${NETS:-}"
   printf 'profile=%s\n' "$PROFILE"
+  printf 'transit_ip=%s\n' "${TRANSIT_IP:-}"
+  printf 'path_a_ip=%s\n' "${PATH_A_IP:-}"
+  printf 'path_b_ip=%s\n' "${PATH_B_IP:-}"
 } > /etc/dc3-lab/identity
 
 log "tier3-dc provisioning complete"

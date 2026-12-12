@@ -267,9 +267,18 @@ sushy_status() {
   if sushy_running; then
     printf 'sushy-emulator: running (PID %s) %s://%s:%s\n' \
       "$(cat "$(sushy_pid_file)")" "$BMC_SUSHY_SCHEME" "$BMC_SUSHY_ADDRESS" "$BMC_SUSHY_PORT"
-  else
-    printf 'sushy-emulator: stopped\n'
+    return 0
   fi
+  local pid=""
+  if command -v ss >/dev/null 2>&1; then
+    pid="$(ss -ltnp 2>/dev/null | awk -v p=":${BMC_SUSHY_PORT}" '$4 ~ p { if (match($0,/pid=[0-9]+/)) { print substr($0,RSTART+4,RLENGTH-4); exit } }')"
+  fi
+  if [[ -n "$pid" ]]; then
+    printf 'sushy-emulator: running (PID %s, no pidfile) %s://%s:%s\n' \
+      "$pid" "$BMC_SUSHY_SCHEME" "$BMC_SUSHY_ADDRESS" "$BMC_SUSHY_PORT"
+    return 0
+  fi
+  printf 'sushy-emulator: stopped\n'
 }
 
 # Re-render the shared config (domain UUIDs/names and auth) and restart.

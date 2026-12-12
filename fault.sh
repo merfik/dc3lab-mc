@@ -6,6 +6,14 @@ set -euo pipefail
 # `reset` is the idempotent cleanup command for all injected state.
 
 LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+# Optional: --profile <name> (must appear before command)
+if [[ "${1:-}" == "--profile" ]]; then
+  [[ $# -ge 2 ]] || { echo "ERROR: --profile requires a value" >&2; exit 1; }
+  ACTIVE_PROFILE="$2"
+  shift 2
+fi
+
 # shellcheck disable=SC1091
 source "$LAB_ROOT/config.sh"
 # shellcheck disable=SC1091
@@ -39,6 +47,9 @@ Commands:
   power-cut <host> [--driver vbmc|sushy|virsh]     Immediate hard power off
   bmc-reset <host> [--driver vbmc|sushy]           Out-of-band hard reset
   boot-dev <host> <disk|pxe|cdrom> [--driver ...]  Set next boot device out-of-band
+  path-failure <a|b>                               Partition path-a or path-b from transit (simulates fabric loss)
+  fw-failover                                      Power-cut fw-a (HA failover drill)
+  power-loss <a|b>                                 Simulate breaker/power loss for path servers via BMC
   status                                          Show active faults and BMC state
   reset                                           Remove all lab faults/limits
 
@@ -305,6 +316,50 @@ cmd_boot_dev() {
   bmc_boot_dev "$host" "$device" "$driver"
 }
 
+cmd_path_failure() {
+  local side=${ARGS[0]:-}
+  case "$side" in
+    a|A) cmd_partition_dispatch path-a transit ;;
+    b|B) cmd_partition_dispatch path-b transit ;;
+    *) die "path-failure requires a|b" ;;
+  esac
+  log_event "[FAULT] path-failure path-$side simulated (partition vs transit)"
+}
+
+cmd_partition_dispatch() {
+  ARGS=("$1" "$2")
+  cmd_partition
+}
+
+cmd_fw_failover() {
+  local target=fw-a
+  vm_require "$target"
+  log_info "simulating FW failover by power-cutting $target"
+  ARGS=("$target")
+  DRIVER_OPT="${DRIVER_OPT:-virsh}"
+  cmd_power_cut
+}
+
+cmd_power_loss() {
+  local side=${ARGS[0]:-} host driver
+  case "$side" in
+    a|A) ;;
+    b|B) ;;
+    *) die "power-loss requires a|b" ;;
+  esac
+  driver="${DRIVER_OPT:-$(bmc_primary_driver srv-main-01 2>/dev/null || echo virsh)}"
+  for host in "${VM_LIST[@]}"; do
+    [[ "$host" == srv-* || "$host" == bms-node-* ]] || continue
+    if [[ "$side" == "a" ]] && vm_has_net "$host" path-a && ! vm_has_net "$host" path-b; then
+      ARGS=("$host"); DRIVER_OPT="$driver"; cmd_power_cut || true
+    fi
+    if [[ "$side" == "b" ]] && vm_has_net "$host" path-b && ! vm_has_net "$host" path-a; then
+      ARGS=("$host"); DRIVER_OPT="$driver"; cmd_power_cut || true
+    fi
+  done
+  log_event "[FAULT] power-loss path-$side applied to eligible server nodes"
+}
+
 cmd_status() {
   local host net iface out state
   printf '== VMs ==\n'
@@ -415,16 +470,19 @@ if [[ $# -gt 0 ]]; then shift; fi
 parse_opts "$@"
 
 case "$COMMAND" in
-  net-lag)   cmd_net_lag ;;
-  net-loss)  cmd_net_loss ;;
-  net-drop)  cmd_net_drop ;;
-  partition) cmd_partition ;;
-  disk-slow) cmd_disk_slow ;;
-  power-cut) cmd_power_cut ;;
-  bmc-reset) cmd_bmc_reset ;;
-  boot-dev)  cmd_boot_dev ;;
-  status)    cmd_status ;;
-  reset)     cmd_reset ;;
+  net-lag)      cmd_net_lag ;;
+  net-loss)     cmd_net_loss ;;
+  net-drop)     cmd_net_drop ;;
+  partition)    cmd_partition ;;
+  disk-slow)    cmd_disk_slow ;;
+  power-cut)    cmd_power_cut ;;
+  bmc-reset)    cmd_bmc_reset ;;
+  boot-dev)     cmd_boot_dev ;;
+  path-failure) cmd_path_failure ;;
+  fw-failover)  cmd_fw_failover ;;
+  power-loss)   cmd_power_loss ;;
+  status)       cmd_status ;;
+  reset)        cmd_reset ;;
   ""|-h|--help|help) usage ;;
   *) log_error "unknown command: $COMMAND"; usage >&2; exit 1 ;;
 esac

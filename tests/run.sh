@@ -150,5 +150,15 @@ else
   bad "vendor slot absence not detected"
 fi
 
+# 12. tier3-dc profile loads and validates.
+if bash -c "set -euo pipefail; ACTIVE_PROFILE=tier3-dc; $load; config_validate" >/dev/null 2>&1; then
+  ok "tier3-dc profile validates"
+else
+  bad "tier3-dc profile validates"
+fi
+count="$(bash -c "set -euo pipefail; ACTIVE_PROFILE=tier3-dc; $load; printf '%s' \"\${#VM_LIST[@]}\"")"
+if [[ "$count" == "12" ]]; then ok "tier3-dc roster size = 12"; else bad "tier3-dc roster size (got $count)"; fi
+
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]
