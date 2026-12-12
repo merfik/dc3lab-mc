@@ -313,12 +313,12 @@ cmd_build_image() {
   local ci_cmd net_cmd
   ci_cmd="$(cloud_init_configure_cmd)
 apt-get update -qq || apt-get update
-apt-get install -y --no-install-recommends cloud-init
+apt-get install -y --no-install-recommends cloud-init curl jq lldpd tcpdump keepalived
 $(cloud_init_configure_cmd)"
 
   net_cmd="$(cloud_init_configure_cmd)
 apt-get update -qq || apt-get update
-apt-get install -y --no-install-recommends cloud-init frr frr-pythontools openvswitch-switch lldpd tcpdump
+apt-get install -y --no-install-recommends cloud-init frr frr-pythontools openvswitch-switch lldpd tcpdump keepalived
 sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons
 systemctl enable frr openvswitch-switch lldpd >/dev/null 2>&1 || true
 $(cloud_init_configure_cmd)"
@@ -332,6 +332,10 @@ $(cloud_init_configure_cmd)"
     && mv "$IMAGES_DIR/$out_debian.tmp" "$IMAGES_DIR/$out_debian"
   chmod 0444 "$IMAGES_DIR/$out_debian"
   rm -f "$overlay"
+  # A fresh bake is a new base: drop stale recorded checksums so the next
+  # build re-records instead of failing the immutability assertion.
+  rm -f "$STATE_DIR/checksums/$out_debian.sha256" \
+        "$STATE_DIR/checksums/$out_debian.sha256.cached"
   log_success "baked $IMAGES_DIR/$out_debian"
 
   log_info "== bake 2/2: $out_net (+ FRR / Open vSwitch / lldpd) =="
@@ -342,7 +346,9 @@ $(cloud_init_configure_cmd)"
   qemu-img convert -O qcow2 "$overlay" "$IMAGES_DIR/$out_net.tmp" \
     && mv "$IMAGES_DIR/$out_net.tmp" "$IMAGES_DIR/$out_net"
   chmod 0444 "$IMAGES_DIR/$out_net"
-  rm -f "$overlay"
+  rm -f "$overlay" \
+        "$STATE_DIR/checksums/$out_net.sha256" \
+        "$STATE_DIR/checksums/$out_net.sha256.cached"
   rm -rf "$build_dir"
   log_success "network appliance base ready: $IMAGES_DIR/$out_net"
   log_event "[IMAGE] baked $out_debian + $out_net from $(basename "$master")"

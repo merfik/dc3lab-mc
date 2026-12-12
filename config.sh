@@ -306,7 +306,7 @@ validate_networks() {
         "$net" "$(cidr_network "$cidr")" "$ip" >&2; rc=1; continue
     fi
     case "${NET_NAT[$net]:-}" in true|false) ;; *) printf 'ERROR: NET_NAT[%s] must be true or false\n' "$net" >&2; rc=1 ;; esac
-    case "${NET_DHCP[$net]:-}" in true|false) ;; *) printf 'ERROR: NET_NET_DHCP[%s] must be true or false\n' "$net" >&2; rc=1 ;; esac
+    case "${NET_DHCP[$net]:-}" in true|false) ;; *) printf 'ERROR: NET_DHCP[%s] must be true or false\n' "$net" >&2; rc=1 ;; esac
     net_valid["$net"]=1
   done
   for net in "${!net_valid[@]}"; do

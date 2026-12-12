@@ -24,6 +24,8 @@ image_slot_missing() {
   return 1
 }
 
+declare -A _VENDOR_WARNED=()
+
 master_image_path() {
   local host=${1:-} image path fallback
   if [[ -n "$host" ]]; then
@@ -33,8 +35,11 @@ master_image_path() {
     if [[ ! -r "$path" && -n "${VM_IMAGE_FALLBACK[$host]:-}" ]]; then
       fallback="$(image_path_for_name "${VM_IMAGE_FALLBACK[$host]}")"
       if [[ -r "$fallback" ]]; then
-        log_warn "vendor image missing for $host: $path"
-        log_warn "using fallback base: $fallback (drop the appliance into place and rebuild to switch)"
+        if [[ -z "${_VENDOR_WARNED[$host]:-}" ]]; then
+          _VENDOR_WARNED[$host]=1
+          log_warn "vendor image missing for $host: $path"
+          log_warn "using fallback base: $fallback (drop the appliance into place and rebuild to switch)"
+        fi
         printf '%s\n' "$fallback"
         return 0
       fi
@@ -303,7 +308,9 @@ enable_cloud_init_in_path() {
 }
 
 enable_cloud_init_in_overlay() {
-  local host=$1 overlay
+  local host=${1:-}
+  vm_require "$host"
+  local overlay
   overlay="$(overlay_path "$host")"
   if domain_is_running "$host"; then
     log_error "cannot modify a running overlay: $host"
@@ -360,3 +367,4 @@ systemctl enable cloud-init-local.service cloud-init.service cloud-config.servic
 ln -sfn /usr/lib/systemd/system/cloud-init.target /etc/systemd/system/multi-user.target.wants/cloud-init.target
 CMD
 }
+
