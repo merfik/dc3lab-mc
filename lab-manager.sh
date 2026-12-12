@@ -26,7 +26,7 @@ Commands:
   provision              Run the active profile's provision.sh over SSH
   smoke-check            SSH, systemd, OOB, BMC, and profile health table
   status                 Show VM, network, BMC, console, and fault state
-  console <host>         Open OOB serial console (telnet to host shim)
+  console <host>         Open OOB serial console (telnet/socat to host shim)
   build-image            Bake images/master-net.qcow2 (FRR/OVS/lldpd) from the Debian base
   net-reload             Re-render active libvirt networks (all VMs stopped)
   reset                  Recreate overlays from the base image, boot, provision, check
@@ -127,6 +127,10 @@ lock_lab() {
   if ! flock -n 9; then
     die "another lab-manager operation is already running"
   fi
+}
+lock_release() {
+  flock -u 9 2>/dev/null || true
+  exec 9>&- 2>/dev/null || true
 }
 
 confirm_destructive() {
@@ -441,6 +445,8 @@ cmd_build() {
   target="$(target_name)"
   bmc_register "$target"
   bmc_start "$target"
+  # Start console shim outside the lab lock to avoid holding flock in background children.
+  lock_release || true
   oob_console_start || log_warn "OOB console shim not started (socat missing?)"
   for host in "${hosts[@]}"; do
     assert_master_unchanged "$host"
@@ -453,7 +459,8 @@ cmd_start() {
   local -a hosts=()
   mapfile -t hosts < <(target_hosts)
   net_setup
-  oob_console_start || log_warn "OOB console shim not started (ser2net missing?)"
+  lock_release || true
+  oob_console_start || log_warn "OOB console shim not started (socat missing?)"
   for host in "${hosts[@]}"; do
     if domain_is_running "$host"; then
       log_info "$host already running"
@@ -620,8 +627,27 @@ cmd_provision() {
     if vm_has_net "$host" path-a 2>/dev/null; then path_a_ip="$(vm_net_ip "$host" path-a 2>/dev/null || true)"; fi
     if vm_has_net "$host" path-b 2>/dev/null; then path_b_ip="$(vm_net_ip "$host" path-b 2>/dev/null || true)"; fi
     if vm_has_net "$host" wan 2>/dev/null; then wan_ip="dhcp"; fi
+    local mmr_a_transit="" mmr_b_transit="" fw_a_transit="" fw_b_transit="" spine_a_transit="" spine_b_transit=""
+    local spine_a_path_a="" spine_b_path_a="" leaf_a1_path_a="" fw_a_path_a="" fw_b_path_a=""
+    local spine_a_path_b="" spine_b_path_b="" leaf_b1_path_b="" fw_a_path_b="" fw_b_path_b=""
+    mmr_a_transit="$(vm_net_ip mmr-a transit 2>/dev/null || true)"
+    mmr_b_transit="$(vm_net_ip mmr-b transit 2>/dev/null || true)"
+    fw_a_transit="$(vm_net_ip fw-a transit 2>/dev/null || true)"
+    fw_b_transit="$(vm_net_ip fw-b transit 2>/dev/null || true)"
+    spine_a_transit="$(vm_net_ip spine-a transit 2>/dev/null || true)"
+    spine_b_transit="$(vm_net_ip spine-b transit 2>/dev/null || true)"
+    spine_a_path_a="$(vm_net_ip spine-a path-a 2>/dev/null || true)"
+    spine_b_path_a="$(vm_net_ip spine-b path-a 2>/dev/null || true)"
+    leaf_a1_path_a="$(vm_net_ip leaf-a1 path-a 2>/dev/null || true)"
+    fw_a_path_a="$(vm_net_ip fw-a path-a 2>/dev/null || true)"
+    fw_b_path_a="$(vm_net_ip fw-b path-a 2>/dev/null || true)"
+    spine_a_path_b="$(vm_net_ip spine-a path-b 2>/dev/null || true)"
+    spine_b_path_b="$(vm_net_ip spine-b path-b 2>/dev/null || true)"
+    leaf_b1_path_b="$(vm_net_ip leaf-b1 path-b 2>/dev/null || true)"
+    fw_a_path_b="$(vm_net_ip fw-a path-b 2>/dev/null || true)"
+    fw_b_path_b="$(vm_net_ip fw-b path-b 2>/dev/null || true)"
     log_info "provisioning $host (${VM_ROLE[$host]}, profile $ACTIVE_PROFILE)"
-    if ! ssh_run "$host" "sudo -n env HOST=$(shell_quote "$host") ROLE=$(shell_quote "${VM_ROLE[$host]}") IP=$(shell_quote "${VM_IP[$host]}") NETS=$(shell_quote "$nets") PROFILE=$(shell_quote "$ACTIVE_PROFILE") PROFILE_PACKAGES=$(shell_quote "$packages") TRANSIT_IP=$(shell_quote "$transit_ip") PATH_A_IP=$(shell_quote "$path_a_ip") PATH_B_IP=$(shell_quote "$path_b_ip") WAN_IP=$(shell_quote "$wan_ip") FABRIC_ASN_MMR=$(shell_quote "${FABRIC_ASN_MMR:-}") FABRIC_ASN_FW=$(shell_quote "${FABRIC_ASN_FW:-}") FABRIC_ASN_SPINE=$(shell_quote "${FABRIC_ASN_SPINE:-}") FABRIC_ASN_EVPN=$(shell_quote "${FABRIC_ASN_EVPN:-}") FABRIC_VNI_SERVER=$(shell_quote "${FABRIC_VNI_SERVER:-}") FABRIC_VLAN_SERVER=$(shell_quote "${FABRIC_VLAN_SERVER:-}") FW_VIP_PATH_A=$(shell_quote "${FW_VIP_PATH_A:-}") FW_VIP_PATH_B=$(shell_quote "${FW_VIP_PATH_B:-}") FW_VRRP_TRANSIT_VIP=$(shell_quote "${FW_VRRP_TRANSIT_VIP:-}") bash -s" < "$script"; then
+    if ! ssh_run "$host" "sudo -n env HOST=$(shell_quote "$host") ROLE=$(shell_quote "${VM_ROLE[$host]}") IP=$(shell_quote "${VM_IP[$host]}") NETS=$(shell_quote "$nets") PROFILE=$(shell_quote "$ACTIVE_PROFILE") PROFILE_PACKAGES=$(shell_quote "$packages") TRANSIT_IP=$(shell_quote "$transit_ip") PATH_A_IP=$(shell_quote "$path_a_ip") PATH_B_IP=$(shell_quote "$path_b_ip") WAN_IP=$(shell_quote "$wan_ip") FABRIC_ASN_MMR=$(shell_quote "${FABRIC_ASN_MMR:-}") FABRIC_ASN_FW=$(shell_quote "${FABRIC_ASN_FW:-}") FABRIC_ASN_SPINE=$(shell_quote "${FABRIC_ASN_SPINE:-}") FABRIC_ASN_EVPN=$(shell_quote "${FABRIC_ASN_EVPN:-}") FABRIC_VNI_SERVER=$(shell_quote "${FABRIC_VNI_SERVER:-}") FABRIC_VLAN_SERVER=$(shell_quote "${FABRIC_VLAN_SERVER:-}") FW_VIP_PATH_A=$(shell_quote "${FW_VIP_PATH_A:-}") FW_VIP_PATH_B=$(shell_quote "${FW_VIP_PATH_B:-}") FW_VRRP_TRANSIT_VIP=$(shell_quote "${FW_VRRP_TRANSIT_VIP:-}") MMR_A_TRANSIT=$(shell_quote "$mmr_a_transit") MMR_B_TRANSIT=$(shell_quote "$mmr_b_transit") FW_A_TRANSIT=$(shell_quote "$fw_a_transit") FW_B_TRANSIT=$(shell_quote "$fw_b_transit") SPINE_A_TRANSIT=$(shell_quote "$spine_a_transit") SPINE_B_TRANSIT=$(shell_quote "$spine_b_transit") SPINE_A_PATH_A=$(shell_quote "$spine_a_path_a") SPINE_B_PATH_A=$(shell_quote "$spine_b_path_a") LEAF_A1_PATH_A=$(shell_quote "$leaf_a1_path_a") FW_A_PATH_A=$(shell_quote "$fw_a_path_a") FW_B_PATH_A=$(shell_quote "$fw_b_path_a") SPINE_A_PATH_B=$(shell_quote "$spine_a_path_b") SPINE_B_PATH_B=$(shell_quote "$spine_b_path_b") LEAF_B1_PATH_B=$(shell_quote "$leaf_b1_path_b") FW_A_PATH_B=$(shell_quote "$fw_a_path_b") FW_B_PATH_B=$(shell_quote "$fw_b_path_b") bash -s" < "$script"; then
       log_error "provisioning failed on $host"
       ssh_run "$host" "rm -f $(shell_quote "$remote")" >/dev/null 2>&1 || true
       return 1

@@ -41,7 +41,7 @@ oob_console_start() {
     nohup socat \
       TCP-LISTEN:"$port",bind="$bind",reuseaddr,fork \
       UNIX-CONNECT:"$sock",retry=5,interval=1 \
-      >>"$LOG_DIR/oob-console-${host}.log" 2>&1 &
+      >>"$LOG_DIR/oob-console-${host}.log" 2>&1 9>&- &
     printf '%s\n' "$!" > "$pidf"
   done
   log_success "OOB console shim started ($(oob_console_bind_ip):$OOB_CONSOLE_BASE_PORT+ via socat)"

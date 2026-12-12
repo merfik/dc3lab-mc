@@ -16,3 +16,6 @@ images/*.qcow2
 *.swp
 *.iso
 .DS_Store
+
+__pycache__/
+*.pyc
