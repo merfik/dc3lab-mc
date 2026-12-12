@@ -657,7 +657,15 @@ cmd_smoke_check() {
         if [[ -z "${failed_units//[[:space:]]/}" ]]; then
           systemd_state="OK"
         else
-          log_warn "failed systemd units on $host: ${failed_units//$'\n'/, }"
+          # Multi-NIC lab VMs may fail wait-online when non-essential links are down/slow;
+          # treat it as non-fatal when it is the only failed unit.
+          filtered_units="$(printf '%s\n' "$failed_units" | grep -v 'systemd-networkd-wait-online\.service' || true)"
+          if [[ -z "${filtered_units//[[:space:]]/}" ]]; then
+            log_warn "ignored non-fatal failed unit on $host: systemd-networkd-wait-online.service"
+            systemd_state="OK"
+          else
+            log_warn "failed systemd units on $host: ${failed_units//$'\n'/, }"
+          fi
         fi
       else
         log_warn "could not query systemd on $host"

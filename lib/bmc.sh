@@ -106,8 +106,9 @@ vbmc_add() {
     return 1
   fi
   pass="$(bmc_password)"
-  IPMI_PASSWORD="$pass" vbmc add "$domain" \
+  vbmc add "$domain" \
     --username "$BMC_USER" \
+    --password "$pass" \
     --port "$port" \
     --address "$BMC_IPMI_ADDRESS" \
     --libvirt-uri "$VIRSH_URI"
