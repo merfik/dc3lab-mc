@@ -84,6 +84,10 @@ declare -A VM_IP=(
   [srv-standby-01]="10.255.0.12"
 )
 
+# Optional UI/reporting tier per host (mmr|fw|spine|leaf|server|bms).
+# Profiles fill this map; unknown/empty values are reported as unknown.
+declare -A VM_TIER=()
+
 declare -A VM_MAC=(
   [srv-main-01]="52:54:00:dc:30:11"
   [srv-standby-01]="52:54:00:dc:30:12"

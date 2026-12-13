@@ -26,6 +26,7 @@ Commands:
   provision              Run the active profile's provision.sh over SSH
   smoke-check            SSH, systemd, OOB, BMC, and profile health table
   status                 Show VM, network, BMC, console, and fault state
+  status-json            Emit the read-only DC3 Console snapshot as JSON
   console <host>         Open OOB serial console (telnet/socat to host shim)
   build-image            Bake images/master-net.qcow2 (FRR/OVS/lldpd) from the Debian base
   net-reload             Re-render active libvirt networks (all VMs stopped)
@@ -775,6 +776,11 @@ cmd_status() {
   fi
 }
 
+cmd_status_json() {
+  command -v python3 >/dev/null 2>&1 || { log_error "status-json requires python3"; return 1; }
+  python3 "$LAB_ROOT/lib/status_json.py" --root "$LAB_ROOT" --profile "$ACTIVE_PROFILE"
+}
+
 cmd_console() {
   local host=${1:-}
   [[ -n "$host" ]] || { log_error "console requires a host"; return 1; }
@@ -878,6 +884,7 @@ case "$COMMAND" in
   provision)   cmd_provision ;;
   smoke-check) cmd_smoke_check ;;
   status)      cmd_status ;;
+  status-json) cmd_status_json ;;
   console)     cmd_console "${POSITIONAL[1]:-}" ;;
   build-image) cmd_build_image ;;
   net-reload)  net_reload ;;

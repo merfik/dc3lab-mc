@@ -198,7 +198,14 @@ else
   bad "literal IPs in fabric/tier3 scripts"
 fi
 
-# 15. LLDP plan touches only lab-managed bridges.
+# 15. Read-only status-json contract (stdout JSON, no lab mutation).
+if python3 tests/test-status-json.py >/dev/null; then
+  ok "status-json contract tests"
+else
+  bad "status-json contract tests"
+fi
+
+# 16. LLDP plan touches only lab-managed bridges.
 lldp_plan="$(bash -c "ACTIVE_PROFILE=tier3-dc; $load; net_lldp_mask_planned" | sort -u)"
 managed="$(bash -c "ACTIVE_PROFILE=tier3-dc; $load; for n in \"\${NET_LIST[@]}\"; do net_is_managed \"\$n\" && printf '%s\\n' \"\${NET_BRIDGE[\$n]}\"; done" | sort -u)"
 if [[ -n "$lldp_plan" && "$lldp_plan" == "$managed" ]]; then
@@ -207,7 +214,7 @@ else
   bad "LLDP mask plan mismatch (plan: ${lldp_plan//$'\n'/, } managed: ${managed//$'\n'/, })"
 fi
 
-# 16. Provision render mode is variable-driven and idempotent.
+# 17. Provision render mode is variable-driven and idempotent.
 render_leaf="$(MODE=render HOST=leaf-a1 ROLE=main IP=10.255.0.17 PROFILE=tier3-dc NETS=oob,path-a \
   PATH_SIDE=path-a NODE_GROUP=leaf FABRIC_PEERS="spine-a:path-a spine-b:path-a" \
   FABRIC_ASN_MMR=65001 FABRIC_ASN_FW=65002 FABRIC_ASN_FABRIC=65100 FABRIC_ASN_EVPN=65100 \
