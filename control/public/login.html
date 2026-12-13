@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>DC3 Control &mdash; Sign in</title>
+    <link rel="stylesheet" href="/css/styles.css">
+    <link rel="stylesheet" href="/login.css">
+  </head>
+  <body>
+    <main class="login-page">
+      <div class="login-card">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">DC3</span>
+          <div>
+            <h1>DC3 Control</h1>
+            <p class="muted">Authenticated lab management &mdash; localhost only</p>
+          </div>
+        </div>
+        <p id="login-error" class="banner banner-error" hidden></p>
+        <form id="login-form" novalidate>
+          <label class="field">
+            <span>Username</span>
+            <input type="text" id="username" name="username" required autocomplete="username">
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input type="password" id="password" name="password" required autocomplete="current-password">
+          </label>
+          <button class="button button-primary" type="submit">Sign in</button>
+        </form>
+        <p class="hint">Create an account first: <code>./control/manage_users.py &lt;user&gt;</code></p>
+      </div>
+    </main>
+    <script type="module" src="/login.js"></script>
+  </body>
+</html>

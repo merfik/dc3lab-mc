@@ -1,0 +1,322 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://datacenter-l-iii.invalid/ui/snapshot.schema.json",
+  "title": "DC3 Console snapshot",
+  "description": "Read-only status snapshot for the Datacenter-LIII lab.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "read_only",
+    "lab",
+    "summary",
+    "nodes",
+    "networks",
+    "links",
+    "faults",
+    "fault_table",
+    "power",
+    "errors"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "read_only": { "const": true },
+    "lab": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "root_name", "commit", "collector", "mock", "air_gap"],
+      "properties": {
+        "profile": { "type": "string", "minLength": 1 },
+        "root_name": { "type": "string", "minLength": 1 },
+        "commit": { "type": "string", "minLength": 1 },
+        "collector": { "type": "string", "minLength": 1 },
+        "mock": { "type": "boolean" },
+        "air_gap": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "between"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "between": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodes_total",
+        "nodes_running",
+        "nodes_stopped",
+        "faults_active",
+        "power_condition",
+        "partial"
+      ],
+      "properties": {
+        "nodes_total": { "type": "integer", "minimum": 0 },
+        "nodes_running": { "type": "integer", "minimum": 0 },
+        "nodes_stopped": { "type": "integer", "minimum": 0 },
+        "faults_active": { "type": "integer", "minimum": 0 },
+        "power_condition": {
+          "enum": ["NORMAL", "DEGRADED_FEED", "DUAL_FEED_LOSS", "HOLD", "UNKNOWN"]
+        },
+        "partial": { "type": "boolean" }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/node" }
+    },
+    "networks": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/network" }
+    },
+    "links": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/link" }
+    },
+    "faults": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/fault" }
+    },
+    "fault_table": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "name"],
+      "properties": {
+        "state": { "enum": ["active", "absent", "unknown"] },
+        "name": { "type": "string" }
+      }
+    },
+    "power": { "$ref": "#/$defs/power" },
+    "errors": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/error" }
+    }
+  },
+  "$defs": {
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "role",
+        "tier",
+        "state",
+        "oob_ip",
+        "networks",
+        "bmc",
+        "console",
+        "health",
+        "power"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "role": { "type": "string", "minLength": 1 },
+        "tier": {
+          "enum": ["mmr", "fw", "spine", "leaf", "server", "bms", "unknown"]
+        },
+        "state": {
+          "enum": ["running", "stopped", "paused", "undefined", "unknown"]
+        },
+        "oob_ip": { "type": ["string", "null"] },
+        "networks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/node_network" }
+        },
+        "bmc": { "$ref": "#/$defs/bmc" },
+        "console": { "$ref": "#/$defs/console" },
+        "health": { "$ref": "#/$defs/health" },
+        "power": { "$ref": "#/$defs/node_power" }
+      }
+    },
+    "node_network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "nic", "ip", "mac", "iface", "link"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "nic": { "type": "integer", "minimum": 0 },
+        "ip": { "type": ["string", "null"] },
+        "mac": { "type": "string" },
+        "iface": { "type": "string" },
+        "link": { "enum": ["up", "down", "unknown"] }
+      }
+    },
+    "bmc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "address", "port", "state", "alternates"],
+      "properties": {
+        "driver": { "type": "string", "minLength": 1 },
+        "address": { "type": "string" },
+        "port": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
+        "state": { "type": "string", "minLength": 1 },
+        "alternates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["driver", "address", "port", "state"],
+            "properties": {
+              "driver": { "type": "string", "minLength": 1 },
+              "address": { "type": "string" },
+              "port": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
+              "state": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "console": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port", "state"],
+      "properties": {
+        "port": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
+        "state": { "type": "string", "minLength": 1 }
+      }
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "checks"],
+      "properties": {
+        "state": { "enum": ["ok", "degraded", "failed", "unknown"] },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": ["name", "state"],
+            "properties": {
+              "name": { "type": "string" },
+              "state": { "type": "string" },
+              "detail": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "node_power": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["feeds", "fenced"],
+      "properties": {
+        "feeds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["a", "b"],
+          "properties": {
+            "a": { "enum": ["CLOSED", "OPEN", "HEARTBEAT_LOST", "UNKNOWN"] },
+            "b": { "enum": ["CLOSED", "OPEN", "HEARTBEAT_LOST", "UNKNOWN"] }
+          }
+        },
+        "fenced": { "type": "boolean" }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "libvirt_name",
+        "bridge",
+        "cidr",
+        "managed",
+        "nat",
+        "dhcp",
+        "gateway",
+        "state"
+      ],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "libvirt_name": { "type": "string" },
+        "bridge": { "type": "string" },
+        "cidr": { "type": ["string", "null"] },
+        "managed": { "type": "boolean" },
+        "nat": { "type": "boolean" },
+        "dhcp": { "type": "boolean" },
+        "gateway": { "type": ["string", "null"] },
+        "state": { "type": "string", "minLength": 1 }
+      }
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "source_nic", "network", "plane"],
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "source_nic": { "type": "integer", "minimum": 0 },
+        "network": { "type": "string", "minLength": 1 },
+        "plane": { "type": "string", "minLength": 1 }
+      }
+    },
+    "fault": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "scope", "active", "confidence", "source", "detail"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "scope": { "type": "string", "minLength": 1 },
+        "active": { "type": "boolean" },
+        "confidence": { "enum": ["confirmed", "inferred"] },
+        "source": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string" }
+      }
+    },
+    "power": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["condition", "path_a", "path_b", "daemon", "events"],
+      "properties": {
+        "condition": {
+          "enum": ["NORMAL", "DEGRADED_FEED", "DUAL_FEED_LOSS", "HOLD", "UNKNOWN"]
+        },
+        "path_a": { "enum": ["CLOSED", "OPEN", "HEARTBEAT_LOST", "UNKNOWN"] },
+        "path_b": { "enum": ["CLOSED", "OPEN", "HEARTBEAT_LOST", "UNKNOWN"] },
+        "daemon": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "armed", "dry_run", "last_event_at"],
+          "properties": {
+            "state": { "type": "string", "minLength": 1 },
+            "armed": { "type": "boolean" },
+            "dry_run": { "type": "boolean" },
+            "last_event_at": { "type": ["string", "null"] }
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": ["timestamp", "event"],
+            "properties": {
+              "timestamp": { "type": "string" },
+              "event": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["collector", "message", "severity"],
+      "properties": {
+        "collector": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 },
+        "severity": { "enum": ["warning", "error"] }
+      }
+    }
+  }
+}

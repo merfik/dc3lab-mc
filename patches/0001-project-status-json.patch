@@ -1,0 +1,1271 @@
+diff --git a/README.md b/README.md
+index 10b9952..da86d60 100644
+--- a/README.md
++++ b/README.md
+@@ -13,6 +13,7 @@ bash tests/run.sh
+ ./lab-manager.sh --profile tier3-dc provision
+ ./lab-manager.sh --profile tier3-dc smoke-check
+ ./lab-manager.sh --profile tier3-dc status
++./lab-manager.sh --profile tier3-dc status-json
+ ```
+ 
+ ## Profiles
+@@ -22,6 +23,22 @@ bash tests/run.sh
+ 
+ Profile config: `profiles/<name>/profile.conf`. Host-local overrides: `config.local.sh` (see `config.local.sh.example`).
+ 
++## Read-only status JSON
++
++`status-json` emits one JSON snapshot for dashboards and reporting. It never
++takes the lab lock and never mutates VMs, networks, firewalls, BMCs, or
++overlays.
++
++```bash
++./lab-manager.sh --profile tier3-dc status-json > /tmp/status.json
++python3 -m json.tool /tmp/status.json >/dev/null
++```
++
++The contract is documented in [`docs/ui-api.md`](docs/ui-api.md). Missing data
++is reported as `unknown` or `UNKNOWN`; collector warnings appear in `errors[]`
++and set `summary.partial`. The command requires `python3` and the read-only
++helpers already used by `status`.
++
+ ## Networks (lab-owned)
+ 
+ - `dc3-oob` / `br-dc3-oob` (`10.255.0.0/24`) — OOB management + BMC/console access
+diff --git a/config.sh b/config.sh
+index 6213230..34ff02e 100755
+--- a/config.sh
++++ b/config.sh
+@@ -84,6 +84,10 @@ declare -A VM_IP=(
+   [srv-standby-01]="10.255.0.12"
+ )
+ 
++# Optional UI/reporting tier per host (mmr|fw|spine|leaf|server|bms).
++# Profiles fill this map; unknown/empty values are reported as unknown.
++declare -A VM_TIER=()
++
+ declare -A VM_MAC=(
+   [srv-main-01]="52:54:00:dc:30:11"
+   [srv-standby-01]="52:54:00:dc:30:12"
+diff --git a/docs/ui-api.md b/docs/ui-api.md
+new file mode 100644
+index 0000000..aadf54e
+--- /dev/null
++++ b/docs/ui-api.md
+@@ -0,0 +1,152 @@
++# Read-only UI API
++
++`lab-manager.sh --profile <profile> status-json` emits a single read-only JSON
++snapshot for operations dashboards. It is designed for a UI process that must
++never mutate the lab.
++
++```bash
++./lab-manager.sh --profile tier3-dc status-json > /tmp/status.json
++```
++
++The command prints one JSON object to stdout and exits `0`. Collector problems
++are reported inside the snapshot and do not fabricate healthy values. A hard
++failure (missing exporter, invalid lab root, timeout before any record) exits
++non-zero and prints an error to stderr.
++
++## Read-only guarantees
++
++- The command never takes the lab lock and never changes libvirt, nftables, tc,
++  BMC, or overlay state.
++- It runs read-only probes only: `virsh`, `ip`, `vbmc show`, `nft list`, and
++  `tc qdisc show`.
++- `sudo -n` is used only for `nft list` and `tc qdisc show`. If passwordless
++  sudo is unavailable, the snapshot reports a warning and marks the affected
++  data unknown.
++- It never prints `BMC_PASS`, `BMC_USER`, SSH private keys, cloud-init seeds, or
++  the contents of `config.local.sh`.
++- Output is stable enough for a read-only UI; no user input is interpolated
++  into shell commands.
++
++## Snapshot shape
++
++Schema version `1.0`:
++
++```json
++{
++  "schema_version": "1.0",
++  "generated_at": "2026-12-12T19:00:00Z",
++  "read_only": true,
++  "lab": {
++    "profile": "tier3-dc",
++    "root_name": "datacenter-L-III",
++    "commit": "c8f2c75",
++    "collector": "status-json/1.0",
++    "mock": false,
++    "air_gap": { "enabled": true, "between": ["path-a", "path-b"] }
++  },
++  "summary": {
++    "nodes_total": 12,
++    "nodes_running": 0,
++    "nodes_stopped": 0,
++    "faults_active": 0,
++    "power_condition": "UNKNOWN",
++    "partial": false
++  },
++  "nodes": [],
++  "networks": [],
++  "links": [],
++  "faults": [],
++  "fault_table": { "state": "absent", "name": "dc3_lab_fault" },
++  "power": {},
++  "errors": []
++}
++```
++
++The example is abridged. Arrays contain the current roster, networks, and
++node-to-network links.
++
++### Nodes
++
++Each node has:
++
++| Field | Meaning |
++|---|---|
++| `id` | Lab domain / roster name |
++| `role` | Profile role (`main`, `standby`, `node`) |
++| `tier` | `mmr`, `fw`, `spine`, `leaf`, `server`, `bms`, or `unknown` |
++| `state` | `running`, `stopped`, `paused`, `undefined`, or `unknown` |
++| `oob_ip` | OOB management address, or `null` |
++| `networks[]` | NIC records: `name`, `nic`, `ip`, `mac`, `iface`, `link` |
++| `bmc` | Primary BMC `driver`, `address`, `port`, `state`, and `alternates[]` |
++| `console` | OOB console `port` and `state` |
++| `health` | `state` and `checks`; `unknown` in v1 |
++| `power` | `feeds.a`, `feeds.b`, and `fenced` |
++
++`ip` is `null` for externally managed or DHCP-only networks. `link` is
++`up`, `down`, or `unknown`; it is `unknown` when the guest is not running or the
++host interface cannot be resolved.
++
++### Networks
++
++`networks[]` records `name`, `libvirt_name`, `bridge`, `cidr`, `managed`,
++`nat`, `dhcp`, `gateway`, and `state`.
++
++### Faults
++
++`faults[]` records `kind`, `scope`, `active`, `confidence`, `source`, and
++`detail`. Confidence is `confirmed` only for direct `virsh`, `nft`, or `tc`
++reads; `inferred` is used otherwise. The UI must not offer a reset action from
++this data; recovery remains an operator action through `fault.sh`.
++
++### Power
++
++`power` is derived from `logs/power-events.log` (or `OT_POWER_LOG`):
++
++- `condition`: `NORMAL`, `DEGRADED_FEED`, `DUAL_FEED_LOSS`, `HOLD`, or `UNKNOWN`
++- `path_a`, `path_b`: `CLOSED`, `OPEN`, `HEARTBEAT_LOST`, or `UNKNOWN`
++- `daemon.state`: `running`, `stopped`, or `unknown`
++- `daemon.armed`, `daemon.dry_run`
++- `events`: recent events, newest last, at most 100
++
++Missing data is `UNKNOWN`, never `NORMAL`.
++
++## Partial data
++
++Collector warnings are appended to `errors[]`:
++
++```json
++{
++  "collector": "nft",
++  "message": "nftables read requires passwordless sudo; fault table not inspected",
++  "severity": "warning"
++}
++```
++
++`summary.partial` is true when `errors[]` is non-empty. An empty `errors[]` does
++not prove the lab is healthy; it only means no collector notice was raised.
++
++## Tier metadata
++
++`profiles/tier3-dc/profile.conf` sets `VM_TIER` for dashboard grouping. It is
++reporting metadata only and is not consumed by build, start, fault, or
++provisioning logic. Hosts without an entry are reported as `unknown`.
++
++## Consumer rules
++
++- Treat `schema_version` `1.0` as the only accepted version.
++- Poll no faster than every 5 seconds.
++- Never cache or display secret material.
++- Keep the last good snapshot and label it stale when collection fails.
++- Do not parse `lab-manager.sh status` or `fault.sh status`; they are
++  human-readable output, not a contract.
++- Do not expose this API directly to an untrusted network. Bind the consumer to
++  localhost or put it behind an authenticated TLS proxy.
++
++## Tests
++
++```bash
++python3 tests/test-status-json.py
++```
++
++The tests validate the CLI contract and the parser with synthetic records. They
++do not require a running lab.
+diff --git a/lab-manager.sh b/lab-manager.sh
+index 18fd28d..c423385 100755
+--- a/lab-manager.sh
++++ b/lab-manager.sh
+@@ -26,6 +26,7 @@ Commands:
+   provision              Run the active profile's provision.sh over SSH
+   smoke-check            SSH, systemd, OOB, BMC, and profile health table
+   status                 Show VM, network, BMC, console, and fault state
++  status-json            Emit the read-only DC3 Console snapshot as JSON
+   console <host>         Open OOB serial console (telnet/socat to host shim)
+   build-image            Bake images/master-net.qcow2 (FRR/OVS/lldpd) from the Debian base
+   net-reload             Re-render active libvirt networks (all VMs stopped)
+@@ -775,6 +776,11 @@ cmd_status() {
+   fi
+ }
+ 
++cmd_status_json() {
++  command -v python3 >/dev/null 2>&1 || { log_error "status-json requires python3"; return 1; }
++  python3 "$LAB_ROOT/lib/status_json.py" --root "$LAB_ROOT" --profile "$ACTIVE_PROFILE"
++}
++
+ cmd_console() {
+   local host=${1:-}
+   [[ -n "$host" ]] || { log_error "console requires a host"; return 1; }
+@@ -878,6 +884,7 @@ case "$COMMAND" in
+   provision)   cmd_provision ;;
+   smoke-check) cmd_smoke_check ;;
+   status)      cmd_status ;;
++  status-json) cmd_status_json ;;
+   console)     cmd_console "${POSITIONAL[1]:-}" ;;
+   build-image) cmd_build_image ;;
+   net-reload)  net_reload ;;
+diff --git a/lib/status_export.sh b/lib/status_export.sh
+new file mode 100644
+index 0000000..79f6ebe
+--- /dev/null
++++ b/lib/status_export.sh
+@@ -0,0 +1,333 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++# Read-only record exporter for the DC3 Console status API.
++# Emits tab-separated records on stdout. The Python encoder turns them into the
++# snapshot contract; this script never mutates lab state.
++
++LAB_ROOT_ARG="${1:-}"
++PROFILE_ARG="${2:-}"
++
++if [[ -z "$LAB_ROOT_ARG" || ! -d "$LAB_ROOT_ARG" ]]; then
++  printf 'status-export: lab root is required and must exist\n' >&2
++  exit 2
++fi
++
++LAB_ROOT="$(cd "$LAB_ROOT_ARG" && pwd -P)"
++ACTIVE_PROFILE="${PROFILE_ARG:-${ACTIVE_PROFILE:-base}}"
++export ACTIVE_PROFILE
++
++# shellcheck disable=SC1091
++source "$LAB_ROOT/config.sh"
++# shellcheck disable=SC1091
++source "$LAB_ROOT/lib/logging.sh"
++# shellcheck disable=SC1091
++source "$LAB_ROOT/lib/host.sh"
++# shellcheck disable=SC1091
++source "$LAB_ROOT/lib/qcow2.sh"
++# shellcheck disable=SC1091
++source "$LAB_ROOT/lib/net.sh"
++# shellcheck disable=SC1091
++source "$LAB_ROOT/lib/ssh.sh"
++# shellcheck disable=SC1091
++source "$LAB_ROOT/lib/bmc.sh"
++# shellcheck disable=SC1091
++source "$LAB_ROOT/lib/oob.sh"
++
++clean() {
++  local value="${1-}"
++  value="${value//$'\t'/ }"
++  value="${value//$'\r'/ }"
++  value="${value//$'\n'/; }"
++  printf '%s' "$value"
++}
++
++emit() {
++  local tag="$1" value out
++  shift
++  out="$tag"
++  for value in "$@"; do
++    out+=$'\t'"$(clean "$value")"
++  done
++  printf '%s\n' "$out"
++}
++
++err() {
++  emit ERR "$1" "$2" "${3:-warning}"
++}
++
++normalize_state() {
++  case "${1:-unknown}" in
++    running) printf 'running' ;;
++    "shut off"|"in shutdown") printf 'stopped' ;;
++    paused|pmsuspended) printf 'paused' ;;
++    undefined) printf 'undefined' ;;
++    *) printf 'unknown' ;;
++  esac
++}
++
++vm_tier_for() {
++  local host=$1 tier="${VM_TIER[$1]:-unknown}"
++  case "$tier" in
++    mmr|fw|spine|leaf|server|bms) printf '%s' "$tier" ;;
++    *) printf 'unknown' ;;
++  esac
++}
++
++net_state_for() {
++  local net=$1 info
++  if ! command -v "$VIRSH_BIN" >/dev/null 2>&1; then
++    printf 'unknown'
++    return 0
++  fi
++  if info="$("$VIRSH_BIN" --connect "$VIRSH_URI" net-info "${NET_NAME[$net]}" 2>/dev/null)"; then
++    if grep -qE '^Active:[[:space:]]+yes' <<<"$info"; then
++      printf 'active'
++    else
++      printf 'inactive'
++    fi
++  else
++    printf 'undefined'
++  fi
++}
++
++iface_link_for() {
++  local iface=$1 out state
++  if [[ -z "$iface" ]]; then
++    printf 'unknown'
++    return 0
++  fi
++  if out="$(ip -brief link show dev "$iface" 2>/dev/null)"; then
++    state="$(awk '{print $2; exit}' <<<"$out")"
++    case "$state" in
++      UP) printf 'up' ;;
++      DOWN) printf 'down' ;;
++      *) printf 'unknown' ;;
++    esac
++  else
++    printf 'unknown'
++  fi
++}
++
++vbmc_field_from() {
++  local table=$1 key=$2
++  awk -F'|' -v key="$key" '
++    $2 ~ ("^[[:space:]]*" key "[[:space:]]*$") {
++      v=$3
++      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
++      print v
++      exit
++    }
++  ' <<<"$table"
++}
++
++bridge_to_net() {
++  local bridge=$1 net
++  for net in "${NET_LIST[@]}"; do
++    if [[ "${NET_BRIDGE[$net]:-}" == "$bridge" ]]; then
++      printf '%s' "$net"
++      return 0
++    fi
++  done
++  printf '%s' "$bridge"
++}
++
++can_root=false
++if [[ "$EUID" -eq 0 ]]; then
++  can_root=true
++elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
++  can_root=true
++fi
++
++emit META profile "$ACTIVE_PROFILE"
++emit META root_name "$(basename "$LAB_ROOT")"
++if commit="$(git -C "$LAB_ROOT" rev-parse --short HEAD 2>/dev/null)"; then
++  emit META commit "$commit"
++else
++  emit META commit unknown
++fi
++emit META collector "status-json/1.0"
++
++if [[ -n "${NET_BRIDGE[path-a]:-}" && -n "${NET_BRIDGE[path-b]:-}" ]]; then
++  if is_true "${NET_ISOLATE:-false}"; then
++    emit AIRGAP true path-a path-b
++  else
++    emit AIRGAP false path-a path-b
++  fi
++else
++  emit AIRGAP false
++fi
++
++for net in "${NET_LIST[@]}"; do
++  gateway=""
++  if [[ -n "${NET_CIDR[$net]:-}" ]]; then
++    gateway="$(net_gateway_ip "$net" 2>/dev/null || true)"
++  fi
++  emit NET \
++    "$net" \
++    "${NET_NAME[$net]:-}" \
++    "${NET_BRIDGE[$net]:-}" \
++    "${NET_CIDR[$net]:-}" \
++    "${NET_MANAGED[$net]:-false}" \
++    "${NET_NAT[$net]:-false}" \
++    "${NET_DHCP[$net]:-false}" \
++    "$gateway" \
++    "$(net_state_for "$net")"
++done
++
++for host in "${VM_LIST[@]}"; do
++  state="$(normalize_state "$(domain_state "$host" 2>/dev/null || true)")"
++  tier="$(vm_tier_for "$host")"
++  oob_ip="${VM_IP[$host]:-}"
++  role="${VM_ROLE[$host]:-unknown}"
++  emit VM "$host" "$role" "$tier" "$oob_ip" "$state"
++
++  idx=0
++  while IFS= read -r net; do
++    [[ -n "$net" ]] || continue
++    ip="$(vm_net_ip "$host" "$net" 2>/dev/null || true)"
++    mac="$(mac_for "$host" "$idx" 2>/dev/null || true)"
++    iface=""
++    if [[ "$state" == "running" ]]; then
++      iface="$(vm_iface_for_net "$host" "$net" 2>/dev/null || true)"
++    fi
++    link="$(iface_link_for "$iface")"
++    emit VMNET "$host" "$net" "$idx" "$ip" "$mac" "$iface" "$link"
++    idx=$((idx + 1))
++
++    if [[ "$state" == "running" && -n "$mac" ]]; then
++      link_out="$("$VIRSH_BIN" --connect "$VIRSH_URI" domif-getlink "$host" "$mac" 2>/dev/null || true)"
++      if [[ "$link_out" == down* ]]; then
++        emit FAULT link-down "$host/$net" confirmed virsh "guest NIC link is down"
++      fi
++    fi
++  done < <(vm_nets_array "$host")
++
++  driver_seen=false
++  while IFS= read -r driver; do
++    [[ -n "$driver" ]] || continue
++    address=""
++    port=""
++    bmc_state="unknown"
++    case "$driver" in
++      vbmc)
++        address="${BMC_IPMI_ADDRESS:-}"
++        port="${BMC_IPMI_PORT[$host]:-}"
++        if command -v vbmc >/dev/null 2>&1; then
++          if show="$(vbmc show "$host" 2>/dev/null)"; then
++            bmc_state="$(vbmc_field_from "$show" status)"
++            [[ -n "$bmc_state" ]] || bmc_state="unknown"
++            address="$(vbmc_field_from "$show" address)"
++            [[ -n "$address" ]] || address="${BMC_IPMI_ADDRESS:-}"
++            port="$(vbmc_field_from "$show" port)"
++            [[ -n "$port" ]] || port="${BMC_IPMI_PORT[$host]:-}"
++          else
++            bmc_state="missing"
++          fi
++        else
++          bmc_state="unavailable"
++        fi
++        ;;
++      sushy)
++        address="${BMC_SUSHY_ADDRESS:-}"
++        port="${BMC_SUSHY_PORT:-}"
++        bmc_state="configured"
++        if declare -F sushy_running >/dev/null 2>&1 && sushy_running; then
++          bmc_state="running"
++        fi
++        ;;
++      virsh)
++        bmc_state="managed-by-libvirt"
++        ;;
++      *)
++        bmc_state="unknown"
++        ;;
++    esac
++    if [[ "$driver_seen" == false ]]; then
++      emit BMC "$host" "$driver" "$address" "$port" "$bmc_state"
++      driver_seen=true
++    else
++      emit BMC_ALT "$host" "$driver" "$address" "$port" "$bmc_state"
++    fi
++  done < <(bmc_driver_list "$host" 2>/dev/null || printf 'unknown\n')
++  if [[ "$driver_seen" == false ]]; then
++    emit BMC "$host" unknown "" "" unknown
++  fi
++
++  console_port="$(oob_console_port "$host" 2>/dev/null || true)"
++  console_state="down"
++  pid_file="$(oob_pid_file "$host" 2>/dev/null || true)"
++  if [[ -n "$pid_file" && -f "$pid_file" ]]; then
++    pid="$(cat "$pid_file" 2>/dev/null || true)"
++    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
++      console_state="up"
++    else
++      console_state="stale"
++    fi
++  fi
++  emit CONSOLE "$host" "$console_port" "$console_state"
++
++  if [[ "$state" == "running" ]] && [[ -n "${VM_DISK_TARGET:-}" ]]; then
++    tune="$("$VIRSH_BIN" --connect "$VIRSH_URI" blkdeviotune "$host" "$VM_DISK_TARGET" 2>/dev/null || true)"
++    if [[ "$tune" =~ (total_bytes_sec|read_bytes_sec|write_bytes_sec|total_iops_sec|read_iops_sec|write_iops_sec)[[:space:]]*:[[:space:]]*([1-9][0-9]*) ]]; then
++      emit FAULT disk-throttle "$host/$VM_DISK_TARGET" confirmed virsh "$tune"
++    fi
++  fi
++done
++
++nft_state="unknown"
++nft_out=""
++if ! command -v nft >/dev/null 2>&1; then
++  err nft "nft not installed; fault table not inspected" warning
++elif [[ "$can_root" != true ]]; then
++  err nft "nftables read requires passwordless sudo; fault table not inspected" warning
++elif nft_out="$(run_root nft list table inet "$NFT_FAULT_TABLE" 2>/dev/null)"; then
++  nft_state="active"
++else
++  nft_state="absent"
++fi
++emit FAULT_TABLE "$nft_state" "$NFT_FAULT_TABLE"
++
++if [[ "$nft_state" == "active" ]]; then
++  declare -A seen_partition=()
++  while IFS= read -r line; do
++    [[ "$line" == *iifname* && "$line" == *oifname* && "$line" == *drop* ]] || continue
++    iif="$(sed -n 's/.*iifname "\([^"]*\)".*/\1/p' <<<"$line")"
++    oif="$(sed -n 's/.*oifname "\([^"]*\)".*/\1/p' <<<"$line")"
++    [[ -n "$iif" && -n "$oif" ]] || continue
++    net_a="$(bridge_to_net "$iif")"
++    net_b="$(bridge_to_net "$oif")"
++    if [[ "$net_a" > "$net_b" ]]; then
++      tmp="$net_a"; net_a="$net_b"; net_b="$tmp"
++    fi
++    scope="${net_a}<->${net_b}"
++    [[ -z "${seen_partition[$scope]:-}" ]] || continue
++    seen_partition["$scope"]=1
++    emit FAULT partition "$scope" confirmed nft "$line"
++  done <<<"$nft_out"
++fi
++
++tc_checked=false
++if ! command -v tc >/dev/null 2>&1; then
++  err tc "tc not installed; tc faults not inspected" warning
++elif [[ "$can_root" != true ]]; then
++  err tc "tc inspection requires passwordless sudo; tc faults not inspected" warning
++else
++  tc_checked=true
++fi
++
++if [[ "$tc_checked" == true ]]; then
++  for host in "${VM_LIST[@]}"; do
++    state="$(normalize_state "$(domain_state "$host" 2>/dev/null || true)")"
++    [[ "$state" == "running" ]] || continue
++    while IFS= read -r net; do
++      [[ -n "$net" ]] || continue
++      iface="$(vm_iface_for_net "$host" "$net" 2>/dev/null || true)"
++      [[ -n "$iface" ]] || continue
++      tc_out="$(run_root tc qdisc show dev "$iface" 2>/dev/null || true)"
++      if [[ "$tc_out" == *netem* ]]; then
++        emit FAULT netem "$host/$net" confirmed tc "$tc_out"
++      fi
++    done < <(vm_nets_array "$host")
++  done
++fi
+diff --git a/lib/status_json.py b/lib/status_json.py
+new file mode 100644
+index 0000000..166e5ca
+--- /dev/null
++++ b/lib/status_json.py
+@@ -0,0 +1,473 @@
++#!/usr/bin/env python3
++"""Encode the read-only lab status records into the DC3 Console snapshot JSON.
++
++The shell exporter (lib/status_export.sh) emits tab-separated records. This
++module parses them, folds in the power-event JSONL log, and prints one JSON
++object. It never mutates lab state and never prints secret values.
++"""
++
++from __future__ import annotations
++
++import argparse
++import fnmatch
++import json
++import os
++import subprocess
++import sys
++from datetime import datetime, timezone
++from pathlib import Path
++from typing import Any
++
++SCHEMA_VERSION = "1.0"
++COLLECTOR = "status-json/1.0"
++FEED_STATES = {"CLOSED", "OPEN", "HEARTBEAT_LOST", "UNKNOWN"}
++POWER_CONDITIONS = {"NORMAL", "DEGRADED_FEED", "DUAL_FEED_LOSS", "HOLD", "UNKNOWN"}
++SECRET_MARKERS = ("BMC_PASS", "BMC_USER", "BEGIN OPENSSH", "PRIVATE KEY")
++MAX_EVENTS = 100
++
++
++def utc_now() -> str:
++    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
++
++
++def normalize_state(value: str) -> str:
++    mapping = {
++        "running": "running",
++        "shut off": "stopped",
++        "in shutdown": "stopped",
++        "paused": "paused",
++        "pmsuspended": "paused",
++        "undefined": "undefined",
++    }
++    return mapping.get((value or "").strip().lower(), "unknown")
++
++
++def normalize_feed(value: Any) -> str:
++    text = str(value or "UNKNOWN").upper()
++    return text if text in FEED_STATES else "UNKNOWN"
++
++
++def normalize_condition(value: Any) -> str:
++    text = str(value or "UNKNOWN").upper()
++    return text if text in POWER_CONDITIONS else "UNKNOWN"
++
++
++def parse_bool(value: str) -> bool:
++    return (value or "").strip().lower() == "true"
++
++
++def parse_int(value: str) -> int | None:
++    try:
++        number = int((value or "").strip())
++    except (TypeError, ValueError):
++        return None
++    return number if number > 0 else None
++
++
++def read_records(text: str) -> list[tuple[str, list[str]]]:
++    records: list[tuple[str, list[str]]] = []
++    for line in text.splitlines():
++        if not line:
++            continue
++        fields = line.split("\t")
++        records.append((fields[0], fields[1:]))
++    return records
++
++
++def run_exporter(root: Path, profile: str, timeout: float) -> tuple[str, str, int, bool]:
++    script = root / "lib" / "status_export.sh"
++    if not script.is_file():
++        raise FileNotFoundError(f"status exporter not found: {script}")
++    process = subprocess.Popen(
++        ["bash", str(script), str(root), profile],
++        stdout=subprocess.PIPE,
++        stderr=subprocess.PIPE,
++        text=True,
++    )
++    timed_out = False
++    try:
++        stdout, stderr = process.communicate(timeout=timeout)
++    except subprocess.TimeoutExpired:
++        timed_out = True
++        process.kill()
++        stdout, stderr = process.communicate()
++    return stdout, stderr, process.returncode, timed_out
++
++
++def read_power_events(root: Path, limit: int = MAX_EVENTS) -> tuple[list[dict[str, Any]], str | None]:
++    raw = os.environ.get("OT_POWER_LOG", "")
++    if raw:
++        path = Path(raw)
++        if not path.is_absolute():
++            path = root / path
++    else:
++        path = root / "logs" / "power-events.log"
++    if not path.is_file():
++        return [], None
++    try:
++        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
++    except OSError as exc:
++        return [], f"power-events log unreadable: {exc}"
++    events: list[dict[str, Any]] = []
++    for line in lines[-max(limit * 4, 400):]:
++        line = line.strip()
++        if not line:
++            continue
++        try:
++            event = json.loads(line)
++        except json.JSONDecodeError:
++            continue
++        if isinstance(event, dict):
++            events.append(event)
++    return events[-limit:], None
++
++
++def expand_targets(targets: Any, node_ids: list[str]) -> set[str]:
++    result: set[str] = set()
++    if not isinstance(targets, list):
++        return result
++    for target in targets:
++        if not isinstance(target, str) or not target:
++            continue
++        if target in ("all", "*"):
++            result.update(node_ids)
++        elif any(character in target for character in "*?["):
++            result.update(fnmatch.filter(node_ids, target))
++        elif target in node_ids:
++            result.add(target)
++    return result
++
++
++def power_summary(events: list[dict[str, Any]], node_ids: list[str]) -> tuple[dict[str, Any], set[str]]:
++    breaker: dict[str, Any] | None = None
++    daemon_state = "unknown"
++    for event in events:
++        name = event.get("event")
++        if name == "breaker-state":
++            breaker = event
++        elif name == "power-daemon-start":
++            daemon_state = "running"
++        elif name == "power-daemon-stop":
++            daemon_state = "stopped"
++
++    condition = normalize_condition(breaker.get("condition")) if breaker else "UNKNOWN"
++    path_a = normalize_feed(breaker.get("path_a")) if breaker else "UNKNOWN"
++    path_b = normalize_feed(breaker.get("path_b")) if breaker else "UNKNOWN"
++    armed = bool(breaker.get("armed")) if breaker else False
++    dry_run = bool(breaker.get("dry_run")) if breaker and "dry_run" in breaker else True
++
++    fenced_raw: Any = breaker.get("fenced") if breaker else None
++    if isinstance(fenced_raw, list):
++        fenced = expand_targets(fenced_raw, node_ids)
++    else:
++        current: set[str] = set()
++        for event in events:
++            name = event.get("event")
++            if name == "fence-completed" and event.get("target"):
++                current.update(expand_targets([event["target"]], node_ids))
++            elif name == "restore-completed" and event.get("target"):
++                current.difference_update(expand_targets([event["target"]], node_ids))
++        fenced = current
++
++    last_event_at = None
++    if events:
++        last_event_at = events[-1].get("timestamp")
++
++    power = {
++        "condition": condition,
++        "path_a": path_a,
++        "path_b": path_b,
++        "daemon": {
++            "state": daemon_state,
++            "armed": armed,
++            "dry_run": dry_run,
++            "last_event_at": last_event_at,
++        },
++        "events": events,
++    }
++    return power, fenced
++
++
++def build_snapshot(
++    records: list[tuple[str, list[str]]],
++    *,
++    root: Path,
++    profile: str,
++    events: list[dict[str, Any]],
++    extra_errors: list[dict[str, str]],
++) -> tuple[dict[str, Any], bool]:
++    meta: dict[str, str] = {}
++    air_gap: dict[str, Any] | None = None
++    networks: list[dict[str, Any]] = []
++    nodes: list[dict[str, Any]] = []
++    node_index: dict[str, dict[str, Any]] = {}
++    fault_table: dict[str, Any] = {"state": "unknown", "name": "unknown"}
++    faults: list[dict[str, Any]] = []
++    errors: list[dict[str, str]] = list(extra_errors)
++    saw_meta = False
++
++    for tag, fields in records:
++        if tag == "META" and len(fields) >= 2:
++            meta[fields[0]] = fields[1]
++            saw_meta = True
++        elif tag == "AIRGAP":
++            enabled = parse_bool(fields[0]) if fields else False
++            between = [value for value in fields[1:3] if value]
++            air_gap = {"enabled": enabled, "between": between}
++        elif tag == "NET" and len(fields) >= 9:
++            networks.append(
++                {
++                    "name": fields[0],
++                    "libvirt_name": fields[1],
++                    "bridge": fields[2],
++                    "cidr": fields[3] or None,
++                    "managed": parse_bool(fields[4]),
++                    "nat": parse_bool(fields[5]),
++                    "dhcp": parse_bool(fields[6]),
++                    "gateway": fields[7] or None,
++                    "state": fields[8] or "unknown",
++                }
++            )
++        elif tag == "VM" and len(fields) >= 5:
++            node = {
++                "id": fields[0],
++                "role": fields[1] or "unknown",
++                "tier": fields[2] or "unknown",
++                "state": normalize_state(fields[4]),
++                "oob_ip": fields[3] or None,
++                "networks": [],
++                "bmc": {
++                    "driver": "unknown",
++                    "address": "",
++                    "port": None,
++                    "state": "unknown",
++                    "alternates": [],
++                },
++                "console": {"port": None, "state": "unknown"},
++                "health": {"state": "unknown", "checks": []},
++                "power": {"feeds": {"a": "UNKNOWN", "b": "UNKNOWN"}, "fenced": False},
++            }
++            nodes.append(node)
++            node_index[node["id"]] = node
++        elif tag == "VMNET" and len(fields) >= 7:
++            node = node_index.get(fields[0])
++            if node is None:
++                errors.append(
++                    {
++                        "collector": "status-export",
++                        "message": f"network record references unknown node {fields[0]}",
++                        "severity": "warning",
++                    }
++                )
++                continue
++            link = fields[6] if fields[6] in ("up", "down", "unknown") else "unknown"
++            node["networks"].append(
++                {
++                    "name": fields[1],
++                    "nic": parse_int(fields[2]) or 0,
++                    "ip": fields[3] or None,
++                    "mac": fields[4],
++                    "iface": fields[5],
++                    "link": link,
++                }
++            )
++        elif tag in ("BMC", "BMC_ALT") and len(fields) >= 5:
++            node = node_index.get(fields[0])
++            if node is None:
++                continue
++            entry = {
++                "driver": fields[1] or "unknown",
++                "address": fields[2],
++                "port": parse_int(fields[3]),
++                "state": fields[4] or "unknown",
++            }
++            if tag == "BMC":
++                node["bmc"] = {**entry, "alternates": []}
++            else:
++                node["bmc"]["alternates"].append(entry)
++        elif tag == "CONSOLE" and len(fields) >= 3:
++            node = node_index.get(fields[0])
++            if node is None:
++                continue
++            node["console"] = {
++                "port": parse_int(fields[1]),
++                "state": fields[2] or "unknown",
++            }
++        elif tag == "FAULT_TABLE" and len(fields) >= 2:
++            state = fields[0] if fields[0] in ("active", "absent", "unknown") else "unknown"
++            fault_table = {"state": state, "name": fields[1] or "unknown"}
++        elif tag == "FAULT" and len(fields) >= 5:
++            confidence = fields[2] if fields[2] in ("confirmed", "inferred") else "inferred"
++            faults.append(
++                {
++                    "kind": fields[0] or "fault",
++                    "scope": fields[1] or "unknown",
++                    "active": True,
++                    "confidence": confidence,
++                    "source": fields[3] or "unknown",
++                    "detail": fields[4] if len(fields) == 5 else "\t".join(fields[4:]),
++                }
++            )
++        elif tag == "ERR" and len(fields) >= 3:
++            severity = fields[2] if fields[2] in ("warning", "error") else "warning"
++            errors.append(
++                {
++                    "collector": fields[0] or "collector",
++                    "message": fields[1] or "unknown collector error",
++                    "severity": severity,
++                }
++            )
++
++    node_ids = [node["id"] for node in nodes]
++    power, fenced = power_summary(events, node_ids)
++    for node in nodes:
++        node["power"] = {
++            "feeds": {"a": power["path_a"], "b": power["path_b"]},
++            "fenced": node["id"] in fenced,
++        }
++
++    links = [
++        {
++            "source": node["id"],
++            "source_nic": entry["nic"],
++            "network": entry["name"],
++            "plane": entry["name"],
++        }
++        for node in nodes
++        for entry in node["networks"]
++    ]
++
++    if air_gap is None:
++        air_gap = {"enabled": False, "between": []}
++
++    running = sum(1 for node in nodes if node["state"] == "running")
++    stopped = sum(1 for node in nodes if node["state"] in ("stopped", "undefined"))
++    active_faults = sum(1 for fault in faults if fault["active"])
++    lab = {
++        "profile": meta.get("profile", profile),
++        "root_name": meta.get("root_name", root.name),
++        "commit": meta.get("commit", "unknown"),
++        "collector": meta.get("collector", COLLECTOR),
++        "mock": False,
++        "air_gap": air_gap,
++    }
++    snapshot = {
++        "schema_version": SCHEMA_VERSION,
++        "generated_at": utc_now(),
++        "read_only": True,
++        "lab": lab,
++        "summary": {
++            "nodes_total": len(nodes),
++            "nodes_running": running,
++            "nodes_stopped": stopped,
++            "faults_active": active_faults,
++            "power_condition": power["condition"],
++            "partial": bool(errors),
++        },
++        "nodes": nodes,
++        "networks": networks,
++        "links": links,
++        "faults": faults,
++        "fault_table": fault_table,
++        "power": power,
++        "errors": errors,
++    }
++    return snapshot, saw_meta
++
++
++def contains_secret(text: str) -> bool:
++    return any(marker in text for marker in SECRET_MARKERS)
++
++
++def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
++    parser = argparse.ArgumentParser(description="Read-only DC3 Console status JSON")
++    parser.add_argument(
++        "--root",
++        default=str(Path(__file__).resolve().parents[1]),
++        help="lab root (default: parent of lib/)",
++    )
++    parser.add_argument(
++        "--profile",
++        default=os.environ.get("ACTIVE_PROFILE", "base"),
++        help="active profile name",
++    )
++    parser.add_argument("--timeout", type=float, default=30.0, help="exporter timeout in seconds")
++    return parser.parse_args(argv)
++
++
++def main(argv: list[str] | None = None) -> int:
++    args = parse_args(argv)
++    if args.timeout <= 0:
++        print("ERROR: --timeout must be positive", file=sys.stderr)
++        return 2
++    root = Path(args.root).expanduser().resolve()
++    if not root.is_dir():
++        print(f"ERROR: lab root not found: {root}", file=sys.stderr)
++        return 2
++
++    try:
++        stdout, stderr, returncode, timed_out = run_exporter(root, args.profile, args.timeout)
++    except OSError as exc:
++        print(f"ERROR: cannot run status exporter: {exc}", file=sys.stderr)
++        return 2
++
++    records = read_records(stdout)
++    if not records and returncode != 0:
++        detail = stderr.strip()
++        if detail:
++            print(detail, file=sys.stderr)
++        print("ERROR: status exporter failed before producing records", file=sys.stderr)
++        return 2
++
++    extra_errors: list[dict[str, str]] = []
++    if timed_out:
++        extra_errors.append(
++            {
++                "collector": "status-export",
++                "message": f"exporter timed out after {args.timeout:g}s; snapshot is partial",
++                "severity": "warning",
++            }
++        )
++    elif returncode != 0:
++        extra_errors.append(
++            {
++                "collector": "status-export",
++                "message": f"exporter exited {returncode}; snapshot may be partial",
++                "severity": "warning",
++            }
++        )
++        detail = stderr.strip()
++        if detail:
++            print(detail, file=sys.stderr)
++
++    events, event_error = read_power_events(root)
++    if event_error:
++        extra_errors.append(
++            {
++                "collector": "power-events",
++                "message": event_error,
++                "severity": "warning",
++            }
++        )
++
++    snapshot, saw_meta = build_snapshot(
++        records,
++        root=root,
++        profile=args.profile,
++        events=events,
++        extra_errors=extra_errors,
++    )
++    if not saw_meta and not snapshot["nodes"]:
++        print("ERROR: status exporter produced no metadata or nodes", file=sys.stderr)
++        return 2
++
++    encoded = json.dumps(snapshot, indent=2, ensure_ascii=False)
++    if contains_secret(encoded):
++        print("ERROR: refusing to print a snapshot containing secret markers", file=sys.stderr)
++        return 3
++    print(encoded)
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/profiles/tier3-dc/profile.conf b/profiles/tier3-dc/profile.conf
+index d888dc9..215994c 100644
+--- a/profiles/tier3-dc/profile.conf
++++ b/profiles/tier3-dc/profile.conf
+@@ -31,6 +31,16 @@ declare -A VM_ROLE=(
+   [bms-node-01]="node"
+ )
+ 
++# UI/reporting tier metadata. Operational logic must not depend on this map.
++declare -A VM_TIER=(
++  [mmr-a]="mmr"      [mmr-b]="mmr"
++  [fw-a]="fw"        [fw-b]="fw"
++  [spine-a]="spine"  [spine-b]="spine"
++  [leaf-a1]="leaf"   [leaf-b1]="leaf"
++  [srv-main-01]="server" [srv-main-02]="server" [srv-standby-01]="server"
++  [bms-node-01]="bms"
++)
++
+ # MMR border routers: transit fabric + WAN uplink. fw pair bridges transit,
+ # path-a and path-b (the designated failover boundary). Spines sit on all
+ # three; each leaf serves its own path. Servers and the BMS node are
+diff --git a/tests/run.sh b/tests/run.sh
+index b541f91..a3e2d2c 100755
+--- a/tests/run.sh
++++ b/tests/run.sh
+@@ -198,7 +198,14 @@ else
+   bad "literal IPs in fabric/tier3 scripts"
+ fi
+ 
+-# 15. LLDP plan touches only lab-managed bridges.
++# 15. Read-only status-json contract (stdout JSON, no lab mutation).
++if python3 tests/test-status-json.py >/dev/null; then
++  ok "status-json contract tests"
++else
++  bad "status-json contract tests"
++fi
++
++# 16. LLDP plan touches only lab-managed bridges.
+ lldp_plan="$(bash -c "ACTIVE_PROFILE=tier3-dc; $load; net_lldp_mask_planned" | sort -u)"
+ managed="$(bash -c "ACTIVE_PROFILE=tier3-dc; $load; for n in \"\${NET_LIST[@]}\"; do net_is_managed \"\$n\" && printf '%s\\n' \"\${NET_BRIDGE[\$n]}\"; done" | sort -u)"
+ if [[ -n "$lldp_plan" && "$lldp_plan" == "$managed" ]]; then
+@@ -207,7 +214,7 @@ else
+   bad "LLDP mask plan mismatch (plan: ${lldp_plan//$'\n'/, } managed: ${managed//$'\n'/, })"
+ fi
+ 
+-# 16. Provision render mode is variable-driven and idempotent.
++# 17. Provision render mode is variable-driven and idempotent.
+ render_leaf="$(MODE=render HOST=leaf-a1 ROLE=main IP=10.255.0.17 PROFILE=tier3-dc NETS=oob,path-a \
+   PATH_SIDE=path-a NODE_GROUP=leaf FABRIC_PEERS="spine-a:path-a spine-b:path-a" \
+   FABRIC_ASN_MMR=65001 FABRIC_ASN_FW=65002 FABRIC_ASN_FABRIC=65100 FABRIC_ASN_EVPN=65100 \
+diff --git a/tests/test-status-json.py b/tests/test-status-json.py
+new file mode 100644
+index 0000000..14beb85
+--- /dev/null
++++ b/tests/test-status-json.py
+@@ -0,0 +1,157 @@
++#!/usr/bin/env python3
++"""Contract tests for the read-only `status-json` command.
++
++These tests do not require a running lab. They execute the CLI against the
++local repository and exercise the record-to-snapshot parser with synthetic
++records.
++"""
++
++from __future__ import annotations
++
++import importlib.util
++import json
++import subprocess
++import sys
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++SECRET_MARKERS = ("BMC_PASS", "BMC_USER", "BEGIN OPENSSH", "PRIVATE KEY")
++
++
++def load_encoder():
++    path = ROOT / "lib" / "status_json.py"
++    spec = importlib.util.spec_from_file_location("status_json", path)
++    module = importlib.util.module_from_spec(spec)
++    assert spec.loader is not None
++    spec.loader.exec_module(module)
++    return module
++
++
++class StatusJsonCliTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls) -> None:
++        process = subprocess.run(
++            [
++                "bash",
++                str(ROOT / "lab-manager.sh"),
++                "--profile",
++                "tier3-dc",
++                "status-json",
++            ],
++            cwd=str(ROOT),
++            capture_output=True,
++            text=True,
++            timeout=120,
++            check=False,
++        )
++        cls.process = process
++        cls.raw = process.stdout
++        cls.snapshot = json.loads(process.stdout) if process.stdout.strip() else None
++
++    def test_exit_code_and_json(self) -> None:
++        self.assertEqual(self.process.returncode, 0, self.process.stderr)
++        self.assertIsNotNone(self.snapshot)
++
++    def test_contract_fields(self) -> None:
++        snapshot = self.snapshot
++        self.assertEqual(snapshot["schema_version"], "1.0")
++        self.assertTrue(snapshot["read_only"])
++        self.assertEqual(snapshot["lab"]["profile"], "tier3-dc")
++        self.assertEqual(snapshot["lab"]["collector"], "status-json/1.0")
++        self.assertFalse(snapshot["lab"]["mock"])
++        self.assertIn("generated_at", snapshot)
++        for key in ("nodes", "networks", "links", "faults", "errors", "summary", "power"):
++            self.assertIn(key, snapshot)
++
++    def test_roster_and_tiers(self) -> None:
++        nodes = self.snapshot["nodes"]
++        self.assertEqual(len(nodes), 12)
++        self.assertEqual(len({node["id"] for node in nodes}), 12)
++        tiers = {node["tier"] for node in nodes}
++        self.assertEqual(tiers, {"mmr", "fw", "spine", "leaf", "server", "bms"})
++        self.assertEqual(self.snapshot["summary"]["nodes_total"], 12)
++
++    def test_air_gap_pair(self) -> None:
++        air_gap = self.snapshot["lab"]["air_gap"]
++        self.assertIsInstance(air_gap["enabled"], bool)
++        self.assertEqual(air_gap["between"], ["path-a", "path-b"])
++
++    def test_no_secret_markers(self) -> None:
++        for marker in SECRET_MARKERS:
++            self.assertNotIn(marker, self.raw)
++
++
++class StatusSnapshotParserTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls) -> None:
++        cls.module = load_encoder()
++
++    def build(self, records):
++        return self.module.build_snapshot(
++            records,
++            root=ROOT,
++            profile="tier3-dc",
++            events=[],
++            extra_errors=[],
++        )[0]
++
++    def test_fault_record_is_parsed(self) -> None:
++        snapshot = self.build(
++            [
++                ("META", ["profile", "tier3-dc"]),
++                ("FAULT", ["partition", "path-a<->path-b", "confirmed", "nft", "drop rule"]),
++            ]
++        )
++        self.assertEqual(snapshot["summary"]["faults_active"], 1)
++        self.assertEqual(snapshot["faults"][0]["kind"], "partition")
++        self.assertEqual(snapshot["faults"][0]["detail"], "drop rule")
++
++    def test_error_record_marks_partial(self) -> None:
++        snapshot = self.build(
++            [
++                ("META", ["profile", "tier3-dc"]),
++                ("ERR", ["nft", "not inspected", "warning"]),
++            ]
++        )
++        self.assertTrue(snapshot["summary"]["partial"])
++        self.assertEqual(snapshot["errors"][0]["collector"], "nft")
++
++    def test_missing_state_is_unknown_not_healthy(self) -> None:
++        snapshot = self.build(
++            [
++                ("META", ["profile", "tier3-dc"]),
++                ("VM", ["node-x", "node", "server", "10.255.0.99", "unknown"]),
++            ]
++        )
++        node = snapshot["nodes"][0]
++        self.assertEqual(node["state"], "unknown")
++        self.assertEqual(node["health"]["state"], "unknown")
++        self.assertEqual(node["power"]["feeds"], {"a": "UNKNOWN", "b": "UNKNOWN"})
++
++    def test_power_events_fold_into_power_summary(self) -> None:
++        events = [
++            {
++                "event": "breaker-state",
++                "condition": "DUAL_FEED_LOSS",
++                "path_a": "OPEN",
++                "path_b": "OPEN",
++                "armed": True,
++                "dry_run": False,
++                "fenced": ["node-x"],
++            }
++        ]
++        snapshot = self.module.build_snapshot(
++            [("META", ["profile", "tier3-dc"]), ("VM", ["node-x", "node", "server", "10.255.0.99", "running"])],
++            root=ROOT,
++            profile="tier3-dc",
++            events=events,
++            extra_errors=[],
++        )[0]
++        self.assertEqual(snapshot["power"]["condition"], "DUAL_FEED_LOSS")
++        self.assertTrue(snapshot["nodes"][0]["power"]["fenced"])
++        self.assertFalse(snapshot["power"]["daemon"]["dry_run"])
++
++
++if __name__ == "__main__":
++    unittest.main()

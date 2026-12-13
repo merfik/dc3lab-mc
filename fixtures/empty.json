@@ -1,0 +1,104 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-12T18:30:00Z",
+  "read_only": true,
+  "lab": {
+    "profile": "tier3-dc",
+    "root_name": "datacenter-L-III",
+    "commit": "c8f2c75",
+    "collector": "status-json/1.0",
+    "mock": true,
+    "air_gap": {
+      "enabled": true,
+      "between": [
+        "path-a",
+        "path-b"
+      ]
+    }
+  },
+  "summary": {
+    "nodes_total": 0,
+    "nodes_running": 0,
+    "nodes_stopped": 0,
+    "faults_active": 0,
+    "power_condition": "UNKNOWN",
+    "partial": false
+  },
+  "nodes": [],
+  "networks": [
+    {
+      "name": "oob",
+      "libvirt_name": "dc3-oob",
+      "bridge": "br-dc3-oob",
+      "cidr": "10.255.0.0/24",
+      "managed": true,
+      "nat": true,
+      "dhcp": true,
+      "gateway": "10.255.0.1",
+      "state": "active"
+    },
+    {
+      "name": "transit",
+      "libvirt_name": "dc3-trn",
+      "bridge": "br-dc3-trn",
+      "cidr": "10.200.0.0/24",
+      "managed": true,
+      "nat": false,
+      "dhcp": false,
+      "gateway": "10.200.0.1",
+      "state": "active"
+    },
+    {
+      "name": "path-a",
+      "libvirt_name": "dc3-pa",
+      "bridge": "br-dc3-pa",
+      "cidr": "10.30.0.0/24",
+      "managed": true,
+      "nat": false,
+      "dhcp": false,
+      "gateway": "10.30.0.1",
+      "state": "active"
+    },
+    {
+      "name": "path-b",
+      "libvirt_name": "dc3-pb",
+      "bridge": "br-dc3-pb",
+      "cidr": "10.40.0.0/24",
+      "managed": true,
+      "nat": false,
+      "dhcp": false,
+      "gateway": "10.40.0.1",
+      "state": "active"
+    },
+    {
+      "name": "wan",
+      "libvirt_name": "default",
+      "bridge": "",
+      "cidr": null,
+      "managed": false,
+      "nat": true,
+      "dhcp": true,
+      "gateway": null,
+      "state": "external"
+    }
+  ],
+  "links": [],
+  "faults": [],
+  "fault_table": {
+    "state": "absent",
+    "name": "dc3_lab_fault"
+  },
+  "power": {
+    "condition": "UNKNOWN",
+    "path_a": "UNKNOWN",
+    "path_b": "UNKNOWN",
+    "daemon": {
+      "state": "unknown",
+      "armed": false,
+      "dry_run": true,
+      "last_event_at": null
+    },
+    "events": []
+  },
+  "errors": []
+}

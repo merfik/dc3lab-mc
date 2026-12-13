@@ -1,0 +1,83 @@
+.manage-actions {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+}
+.action-card {
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 1rem;
+}
+.action-card h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+.action-card p {
+  margin: 0 0 0.75rem;
+  font-size: 0.875rem;
+  color: var(--text-muted);
+}
+.action-meta {
+  display: flex;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+.action-meta .pill {
+  padding: 0.125rem 0.5rem;
+  border-radius: 1rem;
+  background: var(--bg-weak);
+}
+.param-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin-bottom: 0.625rem;
+}
+.param-row > span {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.preview-box {
+  margin-top: 0.75rem;
+  padding: 0.625rem;
+  border: 1px dashed var(--line);
+  border-radius: 0.375rem;
+  background: var(--bg-weak);
+  font-size: 0.8125rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.preview-box .preview-label {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  opacity: 0.7;
+  margin-bottom: 0.375rem;
+}
+.audit-entry {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.875rem;
+}
+.audit-entry .meta {
+  font-size: 0.75rem;
+  opacity: 0.7;
+  margin-bottom: 0.25rem;
+}
+.button-primary {
+  background: var(--accent);
+  color: #fff;
+}
+.button-primary:hover {
+  filter: brightness(1.1);
+}
+.confirm-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.625rem;
+}
+#mode-badge {
+  margin-left: 0.75rem;
+}

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>DC3 Control</title>
+    <link rel="stylesheet" href="/css/styles.css">
+    <link rel="stylesheet" href="/control.css">
+    <link rel="icon" href="/favicon.ico" sizes="32x32" type="image/x-icon">
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">DC3</span>
+        <div class="brand-text">
+          <h1>DC3 Control</h1>
+          <p>Authenticated lab management</p>
+        </div>
+        <span id="mode-badge" class="badge badge-info">mock</span>
+      </div>
+      <div class="header-controls">
+        <span id="auth-user" class="muted"></span>
+        <button class="button" type="button" id="logout-button">Sign out</button>
+      </div>
+    </header>
+
+    <div class="banner banner-info" id="freshness" role="status" aria-live="polite" hidden></div>
+    <div class="banner banner-bad" id="global-banner" role="alert" hidden></div>
+
+    <nav class="tabs" aria-label="Control sections">
+      <button type="button" class="tab" data-view="dashboard" aria-current="page">Dashboard</button>
+      <button type="button" class="tab" data-view="manage">Manage</button>
+      <button type="button" class="tab" data-view="jobs">Jobs</button>
+      <button type="button" class="tab" data-view="audit">Audit</button>
+    </nav>
+
+    <main id="main" class="main" tabindex="-1">
+      <section class="view" id="view-dashboard" aria-labelledby="dashboard-heading">
+        <div class="view-heading">
+          <div>
+            <h2 id="dashboard-heading">Dashboard</h2>
+            <p class="muted">Read-only snapshot of the active lab profile.</p>
+          </div>
+        </div>
+        <div id="dashboard-summary" class="card-grid"></div>
+      </section>
+
+      <section class="view" id="view-manage" aria-labelledby="manage-heading" hidden>
+        <div class="view-heading">
+          <div>
+            <h2 id="manage-heading">Manage</h2>
+            <p class="muted">Preview an action, confirm it, then execute. One mutation at a time.</p>
+          </div>
+        </div>
+        <div id="manage-actions"></div>
+      </section>
+
+      <section class="view" id="view-jobs" aria-labelledby="jobs-heading" hidden>
+        <div class="view-heading">
+          <div>
+            <h2 id="jobs-heading">Jobs</h2>
+            <p class="muted">Mutation job queue. At most one job runs at a time.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="jobs-table">
+            <caption class="sr-only">Mutation jobs</caption>
+            <thead>
+              <tr>
+                <th scope="col">Time</th>
+                <th scope="col">Action</th>
+                <th scope="col">Status</th>
+                <th scope="col">Exit code</th>
+                <th scope="col">Duration</th>
+              </tr>
+            </thead>
+            <tbody id="jobs-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="view" id="view-audit" aria-labelledby="audit-heading" hidden>
+        <div class="view-heading">
+          <div>
+            <h2 id="audit-heading">Audit log</h2>
+            <p class="muted">Append-only record of authentication, previews, executions, and denials.</p>
+          </div>
+        </div>
+        <div id="audit-list"></div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <span>DC3 Control &mdash; authenticated, authorised, audited. No default password.</span>
+      <span class="footer-links">
+        <a href="/api/v1/control/healthz">Control API health</a>
+      </span>
+    </footer>
+
+    <script type="module" src="/control.js"></script>
+  </body>
+</html>

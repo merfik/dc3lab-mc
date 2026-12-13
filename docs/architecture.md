@@ -1,21 +1,25 @@
 # Architecture
 
-This document describes the lab that the repository actually builds. It is a simulated Tier-3-style data center, not a certified Tier III facility and not production infrastructure.
+This document describes the complete system: the **Lab** (KVM/QEMU + libvirt), the **DC3 Console** (read-only dashboard), and the **DC3 Control** (authenticated control plane).
 
-## 1. Design principles
+---
+
+## 1. Lab Design Principles
 
 | Principle | Implementation |
 |---|---|
-| Configuration over constants | Paths, networks, addresses, bridge names, and roster data live in `config.sh` and `profiles/<name>/profile.conf`. Operational scripts derive values from them. |
-| Portability | `LAB_ROOT` is resolved from each script's own location. VM disks are copy-on-write overlays with relative backing paths, plus a metadata-only `qemu-img rebase -u` before start. |
-| Scoped safety | Lab state lives in `inet dc3_lab` and `inet dc3_lab_fault`, on `dc3-*` libvirt networks, and in lab-owned domains. There are no global firewall flushes. |
-| Idempotent lifecycle | `build`, `start`, `provision`, `reset`, and `destroy` are separate, repeatable operations. Destructive commands require confirmation unless run with `-y`. |
-| Dry-run first | `fault.sh --dry-run` prints planned mutations. `ot/power-daemon.py` is dry-run by default and requires `--arm` for real BMC actions. |
-| Static validation | `tests/run.sh` checks syntax, ShellCheck, configuration, addressing, air-gap rules, profile rendering, and offline power policy without booting a VM. |
+| Configuration over constants | Paths, networks, addresses, bridge names, roster data live in `config.sh` and `profiles/<name>/profile.conf`. Operational scripts derive values from them. |
+| Portability | `LAB_ROOT` resolved from each script's own location. VM disks = copy-on-write overlays with relative backing paths + metadata-only `qemu-img rebase -u` before start. |
+| Scoped safety | Lab state in `inet dc3_lab` and `inet dc3_lab_fault`, on `dc3-*` libvirt networks, in lab-owned domains. No global firewall flushes. |
+| Idempotent lifecycle | `build`, `start`, `provision`, `reset`, `destroy` are separate, repeatable. Destructive commands require confirmation (`-y` skips). |
+| Dry-run first | `fault.sh --dry-run` prints planned mutations. `ot/power-daemon.py` dry-run by default, `--arm` for real BMC actions. |
+| Static validation | `tests/run.sh` checks syntax, ShellCheck, config, addressing, air-gap, profile rendering, offline power policy — no VM boot needed. |
 
-## 2. Topology
+---
 
-The full `tier3-dc` profile has 12 VMs. The `base` profile reuses the default two-node roster in `config.sh`.
+## 2. Lab Topology
+
+Full `tier3-dc` profile = 12 VMs. `base` profile = 2 VMs.
 
 ```mermaid
 flowchart TB
@@ -64,42 +68,40 @@ flowchart TB
 | `mmr-a`, `mmr-b` | `main` | `oob`, `transit`, `wan` | MMR border routers; ASN 65001 |
 | `fw-a` | `main` | `oob`, `transit`, `path-a`, `path-b` | Primary firewall; ASN 65002 |
 | `fw-b` | `standby` | `oob`, `transit`, `path-a`, `path-b` | Secondary firewall; ASN 65002 |
-| `spine-a` | `main` | all four managed networks | Route reflector in fabric ASN 65100 |
-| `spine-b` | `standby` | all four managed networks | Route reflector in fabric ASN 65100 |
+| `spine-a` | `main` | all four managed | Route reflector in fabric ASN 65100 |
+| `spine-b` | `standby` | all four managed | Route reflector in fabric ASN 65100 |
 | `leaf-a1` | `main` | `oob`, `path-a` | Path A leaf; VTEP 10.254.30.11 |
 | `leaf-b1` | `standby` | `oob`, `path-b` | Path B leaf; VTEP 10.254.40.11 |
 | `srv-main-01`, `srv-main-02` | `node` | `oob`, `path-a`, `path-b` | Dual-homed workload servers |
 | `srv-standby-01` | `node` | `oob`, `path-b` | Single-homed standby server |
 | `bms-node-01` | `node` | `oob`, `path-a`, `path-b` | BMS/OT node |
 
-`VM_ROLE` values (`main`, `standby`, `node`) label intent and drive provisioning/health checks. They do not create HA by themselves; FRR, keepalived, and `dc3-path-health` provide the routing and failover behavior.
+`VM_ROLE` (`main`, `standby`, `node`) labels intent; drives provisioning/health. HA via FRR, keepalived, `dc3-path-health`.
 
-The authoritative NIC order and per-node wiring are in the [Tier-3 cabling matrix](../profiles/tier3-dc/cabling.md).
+Authoritative NIC order & wiring: [Tier-3 cabling matrix](../profiles/tier3-dc/cabling.md).
 
 ### Networks
 
-| Logical network | libvirt network | Bridge | CIDR | Behavior |
+| Logical | libvirt | Bridge | CIDR | Behavior |
 |---|---|---|---|---|
-| `oob` | `dc3-oob` | `br-dc3-oob` | `10.255.0.0/24` | NAT and DHCP with static per-MAC leases |
-| `transit` | `dc3-trn` | `br-dc3-trn` | `10.200.0.0/24` | Static addresses, no DHCP |
-| `path-a` | `dc3-pa` | `br-dc3-pa` | `10.30.0.0/24` | Static addresses, no DHCP |
-| `path-b` | `dc3-pb` | `br-dc3-pb` | `10.40.0.0/24` | Static addresses, no DHCP |
-| `wan` | `default` | external | DHCP | Externally managed libvirt NAT network |
+| `oob` | `dc3-oob` | `br-dc3-oob` | `10.255.0.0/24` | NAT + DHCP with static per-MAC leases |
+| `transit` | `dc3-trn` | `br-dc3-trn` | `10.200.0.0/24` | Static, no DHCP |
+| `path-a` | `dc3-pa` | `br-dc3-pa` | `10.30.0.0/24` | Static, no DHCP |
+| `path-b` | `dc3-pb` | `br-dc3-pb` | `10.40.0.0/24` | Static, no DHCP |
+| `wan` | `default` | external | DHCP | Externally managed libvirt NAT |
 
-OOB addresses come from `VM_IP`. Non-OOB managed networks derive their address from `20 + VM_INDEX` unless `VM_NET_IP["host,network"]` overrides it. The WAN is never defined or torn down by the lab.
+### Air-Gap
 
-### Air-gap
-
-With `NET_ISOLATE=true` (the default), `lib/net.sh` renders an nftables table named by `NFT_TABLE` (default `inet dc3_lab`). Its forward chain drops traffic between the Path A and Path B bridges:
-
-```text
+`NET_ISOLATE=true` (default) → `lib/net.sh` renders `inet dc3_lab` table:
+```
 iifname "br-dc3-pa" oifname "br-dc3-pb" drop
 iifname "br-dc3-pb" oifname "br-dc3-pa" drop
 ```
+Scoped to lab table + two lab bridges. No host-global flush. Guest-local dual-homed paths + firewall HA still work.
 
-The rule is scoped to the lab table and the two lab bridges. It does not flush or replace host-global firewall state. Guest-local dual-homed paths and the firewall HA boundary still work as designed; the host simply stops forwarding between the two path bridges.
+---
 
-## 3. Control plane and lifecycle
+## 3. Control Plane & Lifecycle
 
 ```mermaid
 sequenceDiagram
@@ -118,72 +120,39 @@ sequenceDiagram
   Operator->>LM: start
   LM->>VMs: boot domains
   Operator->>LM: provision
-  LM->>VMs: SSH and profile provision script
+  LM->>VMs: SSH + profile provision.sh
   Operator->>LM: smoke-check
-  LM->>VMs: SSH, systemd, profile health
-  LM->>Host: BMC and OOB checks
+  LM->>VMs: SSH, systemd, OOB, BMC, profile health
 ```
 
-### `doctor`
+### Commands
 
-`lab-manager.sh doctor` checks:
+| Command | Purpose |
+|---|---|
+| `doctor` | Host deps, KVM, libvirt, ACL, BMC, capacity, config, vendor slots, base images |
+| `build-image` | Bake `master-debian.qcow2` + `master-net.qcow2` from `BUILD_IMAGE_SOURCE` |
+| `build` | Runtime dirs, networks, SSH keys, overlays, seed ISOs, domains, BMC, console shim |
+| `start` | Re-apply networks, start console shim, rebase overlays, start domains |
+| `stop` | Graceful shutdown → force-off after timeout |
+| `reboot` | Reboot running, start stopped |
+| `provision` | Wait SSH, run profile `provision.sh` on each VM |
+| `smoke-check` | Per-VM: SSH, systemd failed units, BMC, OOB, profile health |
+| `status` | VM, network, BMC, console, active fault state |
+| `status-json` | **Read-only JSON snapshot** for dashboards (never mutates) |
+| `console <host>` | OOB serial console via socat shim |
+| `net-reload` | Re-render libvirt networks (all VMs stopped) |
+| `reset` | Recreate overlays, boot, provision, smoke-check (destructive) |
+| `destroy` | Remove domains, BMC, overlays, keys, sockets, networks (destructive) |
 
-- Debian host detection, QEMU, libvirt, `virsh`, `nft`, `tc`, `ip`, `xorriso`, ACL tools, `socat`, SSH tools, `python3`, and related commands.
-- KVM access, nested virtualization, bridge support, passwordless `sudo -n`, libvirt connectivity, and `libvirt-qemu` traversal.
-- Aggregate host CPU and RAM against the active profile's roster.
-- BMC dependencies for the configured drivers.
-- `config_validate` and vendor image slots.
-- Base image presence, read-only mode, and recorded checksums.
+---
 
-Run it with the profile you intend to build:
+## 4. Network Planes & Fabric Overlay
 
-```bash
-./lab-manager.sh --profile tier3-dc doctor
-```
+### Host Networking
+`lib/net.sh` renders libvirt network for each managed network. OOB = static DHCP leases. Transit/Path A/Path B = DHCP-free (cloud-init writes static addresses/routes). WAN = external, never rendered/torn down.
 
-### `build-image`
-
-`build-image` bakes two read-only images from `BUILD_IMAGE_SOURCE` (default `master/master.qcow2`):
-
-- `images/master-debian.qcow2` — Debian plus cloud-init and server-side packages.
-- `images/master-net.qcow2` — the Debian base plus FRR, Open vSwitch, lldpd, keepalived, and related tools.
-
-The bake uses NBD and chroot; it does not boot a VM. The upstream image is never modified. Both outputs are set to mode `0444`. `MASTER_IMAGE` defaults to `master-debian.qcow2`; the `tier3-dc` profile assigns `master-net.qcow2` to MMR, spine, leaf, and firewall fallback slots.
-
-### `build`
-
-`build` validates the configuration, creates runtime directories, and defines the managed libvirt networks. It then loops over the target VMs:
-
-1. Ensures a per-host SSH key.
-2. Creates a qcow2 overlay with a relative backing path.
-3. Enables cloud-init inside the overlay.
-4. Renders a NoCloud seed ISO with the SSH key and network configuration.
-5. Defines the libvirt domain from `templates/domain.xml.tmpl`.
-
-After the loop, `build` registers and starts the target BMC endpoints and starts the host-side OOB console shim.
-
-### `start`, `provision`, and `smoke-check`
-
-- `start` re-applies the networks, starts the OOB console shim, rebases each stopped overlay to its current backing image, and starts the domain.
-- `provision` waits for SSH, copies the active profile's `provision.sh` and helper scripts, and runs them with role, address, interface, and fabric variables derived from configuration.
-- `smoke-check` prints a per-VM table covering SSH, systemd failed units, BMC state, and the profile health check, then checks the OOB gateway.
-
-### `reset` and `destroy`
-
-- `reset` preflights base images and checksums, recreates overlays, boots the VMs, re-registers BMC endpoints, runs `provision`, and finishes with `smoke-check`.
-- `destroy` removes lab domains, BMC entries, overlays, keys, console sockets, and, for a full destroy, the lab networks. It does not remove the upstream or baked base images.
-
-Mutating commands take a `flock` on `.state/lab.lock`. `--host` limits operations to one VM; `--boot-mode` overrides the profile boot mode; `-y` skips destructive confirmations.
-
-## 4. Network planes
-
-### Host networking
-
-`lib/net.sh` renders a libvirt network definition for every managed network. The OOB network carries static DHCP leases for all VMs. The transit, Path A, and Path B networks are DHCP-free; cloud-init writes static addresses and routes into the guests. The WAN is referenced as an external network and is never rendered or torn down.
-
-### Fabric overlay
-
-The `tier3-dc` fabric is implemented with FRR, keepalived, Linux bridges, and kernel VXLAN:
+### Fabric Overlay (tier3-dc)
+FRR + keepalived + Linux bridges + kernel VXLAN:
 
 | Item | Path A | Path B |
 |---|---|---|
@@ -194,60 +163,59 @@ The `tier3-dc` fabric is implemented with FRR, keepalived, Linux bridges, and ke
 | VTEP | `10.254.30.11` | `10.254.40.11` |
 | Firewall VRRP VIP | `10.30.0.254` (VRID 52) | `10.40.0.254` (VRID 53) |
 
-- Spines and leaves share iBGP ASN `65100`; the spines act as route reflectors.
-- MMR routers use ASN `65001`; firewalls use ASN `65002`.
-- Leaves run Linux bridge SVIs and kernel VXLAN interfaces (`vxlan-a`, `vxlan-b`) with VXLAN MTU 1450 and EVPN.
-- Firewalls run three keepalived instances: transit VIP `10.200.0.254` (VRID 51), Path A VIP, and Path B VIP. Path instances are bound to their path interface and explicitly track transit.
-- Servers use the local leaf SVI as their per-path default: metric 100 for Path A and 200 for Path B. The OOB DHCP default is re-metriced to 1000. `dc3-path-health` removes a path's default when its leaf SVI is unreachable.
-- The net image includes Open vSwitch, but the current `tier3-dc` dataplane is Linux bridge plus kernel VXLAN. `FABRIC_LEGACY_OVS_BRIDGE` is retained for one-time cleanup, not as an active dataplane.
+- Spines/leaves: iBGP ASN 65100; spines = route reflectors
+- MMR: ASN 65001; Firewalls: ASN 65002
+- Leaves: Linux bridge SVIs + kernel VXLAN (`vxlan-a`, `vxlan-b`) with MTU 1450 + EVPN
+- Firewalls: 3 keepalived instances (transit VIP 10.200.0.254 VRID 51, Path A, Path B). Path instances bound to path interface, track transit.
+- Servers: Path A metric 100, Path B metric 200. OOB DHCP default re-metriced to 1000. `dc3-path-health` withdraws path default when leaf SVI unreachable.
+- OVS present in net image but current dataplane = Linux bridge + kernel VXLAN. `FABRIC_LEGACY_OVS_BRIDGE` retained for one-time cleanup.
 
-LLDP is disabled by default. On a shared QEMU Linux bridge, LLDP proves segment membership, not point-to-point cabling. Set `NET_LLDP_FORWARD=true` in `config.local.sh` to forward LLDP on lab-managed bridges only; the default topology check is MAC/NIC order and bridge membership against `VM_NETS`.
+LLDP off by default (shared QEMU bridge proves segment membership, not point-to-point). Opt-in: `NET_LLDP_FORWARD=true` in `config.local.sh`.
 
-## 5. OOB, BMC, and serial consoles
+---
 
-- VirtualBMC exposes IPMI endpoints on `BMC_IPMI_ADDRESS` at ports `6251+`. The first VM index gets `6251`; the base is `6250`.
-- sushy-emulator exposes Redfish at `http://127.0.0.1:8001` by default. Its allow-list is rendered from the active `VM_LIST`.
-- BMC credentials come from `BMC_USER` / `BMC_PASS` or `BMC_PASS_FILE`. The power daemon additionally reads `BMC_USER` / `BMC_PASS` from the environment and never logs the password.
-- Each domain exposes a serial unix socket under `.state/console/`. The host-side `socat` shim listens on the OOB gateway at `5000 + VM_INDEX` (first VM: `5001`) and forwards to the socket.
-- `./lab-manager.sh --profile tier3-dc console <host>` connects through the shim.
-- `status` prints VM state, network state, BMC state, console state, and the active fault table.
+## 5. OOB, BMC, Serial Consoles
 
-The emulated BMC only sees domains in the active profile. Fencing and BMC commands are not intended to touch unrelated libvirt guests.
+- **VirtualBMC** → IPMI on `BMC_IPMI_ADDRESS` ports `6251+` (base 6250 + 1-based VM index)
+- **sushy-emulator** → Redfish at `http://127.0.0.1:8001` (allow-list = active `VM_LIST`)
+- **Credentials** → `BMC_USER` / `BMC_PASS` or `BMC_PASS_FILE` (power daemon reads env, never logs password)
+- **Serial** → Unix sockets under `.state/console/`, `socat` shim on OOB gateway at `5000 + VM_INDEX` (first = 5001)
+- `./lab-manager.sh console <host>` → connects through shim
+- `status` → VM state, network state, BMC state, console state, active fault table
+- Emulated BMC only sees domains in active profile. Fencing/BMC commands don't touch unrelated libvirt guests.
 
-## 6. Fault engine
+---
 
-`fault.sh` loads the same configuration as `lab-manager.sh`, validates target hosts and networks, and applies scoped mutations.
+## 6. Fault Engine
 
-| Family | Commands | Mechanism and scope |
+`fault.sh` loads same config as `lab-manager.sh`, validates targets, applies scoped mutations.
+
+| Family | Commands | Mechanism & Scope |
 |---|---|---|
-| Delay and loss | `net-lag`, `net-loss`, `net-drop` | `tc netem` on the host side of the selected lab tap interface |
-| Link state | `link-down`, `link-up` | `virsh domif-setlink` by the derived MAC |
-| Partition | `partition` | nftables drop rules between two lab bridges in `inet dc3_lab_fault` |
-| Storage | `disk-slow` | `virsh blkdeviotune` on the VM disk |
-| Power and BMC | `power-cut`, `bmc-reset`, `boot-dev` | vbmc/IPMI, sushy/Redfish, or `virsh` for power-cut |
-| Drills | `path-failure`, `fw-failover`, `power-loss` | Composite operations over the primitives above |
+| Delay/Loss | `net-lag`, `net-loss`, `net-drop` | `tc netem` on host side of lab tap interface |
+| Link state | `link-down`, `link-up` | `virsh domif-setlink` by derived MAC |
+| Partition | `partition` | nftables drop between lab bridges in `inet dc3_lab_fault` |
+| Storage | `disk-slow` | `virsh blkdeviotune` on VM disk |
+| Power/BMC | `power-cut`, `bmc-reset`, `boot-dev` | vbmc/IPMI, sushy/Redfish, or `virsh` for power-cut |
+| Drills | `path-failure`, `fw-failover`, `power-loss` | Composite over primitives above |
 | State | `status`, `reset` | Inspect or remove injected state |
 
 ```bash
 ./fault.sh --profile tier3-dc --dry-run path-failure a
 ./fault.sh --profile tier3-dc path-failure a
 ./fault.sh --profile tier3-dc fw-failover
+./fault.sh --profile tier3-dc power-loss b
 ./fault.sh --profile tier3-dc status
 ./fault.sh --profile tier3-dc reset
 ```
 
-`--dry-run` is a global option and is placed before the command. `reset` deletes the fault table, removes `tc` qdiscs from lab interfaces, restores guest link state, and clears disk throttles. It does not power VMs back on; use `start` or `reset` in `lab-manager.sh` for that.
+`--dry-run` global (before command). `net-lag`/`net-loss`/`net-drop` shape host→guest egress only. `net-drop` refuses OOB unless `--net oob`. `path-failure` = link-down selected leaf's path NIC. `fw-failover` = power-cut primary firewall. `power-loss` = iterate node-role VMs attached only to selected path. All mutations restricted to lab-owned tables, lab VM tap interfaces, lab domains. `reset` = cleanup (doesn't power VMs on; use `lab-manager.sh start`/`reset`).
 
-Notes and limits:
+---
 
-- `net-lag`, `net-loss`, and `net-drop` shape the host-to-guest direction. Guest-originated replies are not delayed or dropped by that qdisc.
-- `net-drop` refuses to drop OOB unless `--net oob` is passed explicitly.
-- `path-failure` link-downs the selected leaf's path NIC. `fw-failover` power-cuts the primary firewall. `power-loss` iterates node-role VMs that are attached only to the selected path.
-- Every mutation is restricted to lab-owned tables, lab VM tap interfaces, and lab domains. `reset` is the supported cleanup path.
+## 7. OT & Power-to-Compute
 
-## 7. OT and power-to-compute
-
-`ot/power-daemon.py` polls two breaker feeds and applies the policy in [SPEC.md](../SPEC.md). The feed states are `CLOSED`, `OPEN`, `HEARTBEAT_LOST`, and `UNKNOWN`.
+`ot/power-daemon.py` polls two breaker feeds → applies policy from [SPEC.md](../SPEC.md#14-power-to-compute-policy-truth-table). Feed states: `CLOSED`, `OPEN`, `HEARTBEAT_LOST`, `UNKNOWN`.
 
 ```mermaid
 flowchart TD
@@ -255,9 +223,9 @@ flowchart TD
   UNKNOWN -- yes --> HOLD["Fail-safe hold<br/>no fence, no restore"]
   UNKNOWN -- no --> CLOSED{"Both CLOSED?"}
   CLOSED -- yes --> NORMAL["Normal<br/>no fence; evaluate restoration"]
-  CLOSED -- no --> SINGLE{"Exactly one OPEN and the other CLOSED?"}
+  CLOSED -- no --> SINGLE{"Exactly one OPEN and other CLOSED?"}
   SINGLE -- yes --> DEGRADED["Degraded feed<br/>keep srv-main running"]
-  SINGLE -- no --> DUAL{"One OPEN and the other OPEN or HEARTBEAT_LOST?"}
+  SINGLE -- no --> DUAL{"One OPEN and other OPEN or HEARTBEAT_LOST?"}
   DUAL -- yes --> FENCE["Dual feed loss<br/>fence srv-main only with --arm"]
   DUAL -- no --> HOLD2["Hold<br/>fail-safe, no fence"]
   NORMAL --> RESTORE{"Previously fenced and --auto-restore?"}
@@ -268,50 +236,181 @@ flowchart TD
   ARMED -- no --> DRYRUN["Log restore-dry-run"]
 ```
 
-Safety properties enforced by the daemon and its offline tests:
+**Safety properties:**
+- Targets from active `VM_LIST` + `BMC_IPMI_PORT` → restricted to `srv-main-*`. No `srv-standby-*`, infrastructure, siblings, wildcards, externals.
+- Real actions require `--arm`. Default `--dry-run` = logs only.
+- Restoration: previously fenced + both feeds `CLOSED` + `--auto-restore` + hold-down elapsed + `--arm` for real power-on.
+- `UNKNOWN` always fails safe: no fencing, no restoration.
+- Credentials from `BMC_USER`/`BMC_PASS` env; never from target files, never logged.
 
-- Targets are generated from active `VM_LIST` and `BMC_IPMI_PORT`, then restricted to `srv-main-*`. `srv-standby-*`, infrastructure, sibling domains, and wildcards are rejected.
-- Real actions require `--arm`. Without it, the daemon logs only.
-- Restoration requires a previously fenced target, both feeds `CLOSED`, `--auto-restore`, an elapsed `--hold-down-sec`, and `--arm` for a real power-on.
-- `UNKNOWN` always fails safe: no fencing and no restoration.
-- Credentials come from `BMC_USER` / `BMC_PASS`; they are never read from target files or written to logs.
+Daemon needs Modbus endpoints for polling cycle (even dry-run): `OT_MODBUS_A_HOST`, `OT_MODBUS_B_HOST`. `ot/snmpsim`, `ot/openplc`, `ot/fuxa` = scaffolds; only power daemon + offline tests implemented.
 
-The daemon still needs Modbus endpoints for a polling cycle. Provide `OT_MODBUS_A_HOST` and `OT_MODBUS_B_HOST` (or `--modbus-a-host` / `--modbus-b-host`) even in dry-run. See [ot/README.md](../ot/README.md) for the full CLI and [SPEC.md](../SPEC.md) for the complete truth table.
+---
 
-The `ot/snmpsim`, `ot/openplc`, and `ot/fuxa` directories are scaffolds; they are not wired into the lifecycle. The implemented OT component is the power-to-compute daemon and its offline tests.
+## 8. DC3 Console — Read-Only Dashboard (:8765)
 
-## 8. State, portability, and safety
+### Runtime Architecture
+
+```text
+Browser
+  plain HTML/CSS/JS (ES modules)
+         |
+         |  GET /api/v1/snapshot
+         |  GET /api/v1/events?limit=N
+         |  GET /api/v1/healthz
+         |  GET /api/v1/schema
+         v
+Python stdlib BFF  (127.0.0.1:8765, server/dc3_ui.py)
+         |
+         +-- lab-manager.sh --profile <profile> status-json  (read-only, fixed command)
+         +-- logs/power-events.log                            (read-only JSONL)
+```
+
+### Components
+
+| Component | Responsibility |
+|---|---|
+| `public/index.html` | App shell; all screen containers + node detail drawer |
+| `public/css/styles.css` | Dark/light theme, layout, typography, status tones |
+| `public/js/api.js` | Fetch wrapper + timeout + AbortController + schema-version guard |
+| `public/js/format.js` | Status tones, time formatting, fault/event helpers, secret redaction |
+| `public/js/render.js` | All screen renderers (summary, topology, nodes, faults, power, about) |
+| `public/js/topology.js` | Hand-written SVG network attachment diagram |
+| `public/js/app.js` | Controller: polling, routing, drawer, fixture switching |
+| `server/dc3_ui.py` | Read-only HTTP server; static files; JSON API endpoints |
+| `schema/snapshot.schema.json` | JSON Schema for snapshot contract (v1.0) |
+| `fixtures/*.json` | Read-only sample snapshots (dev without lab) |
+| `tests/` | Python unittest + browser checklist |
+
+### Data Flow
+
+1. Browser polls `GET /api/v1/snapshot` every 5s (visible tab only).
+2. **Mock mode** → deep copy of selected fixture, `generated_at` refreshed.
+3. **Live mode** → runs exactly one fixed command:
+   ```
+   <lab-root>/lab-manager.sh --profile <profile> status-json
+   ```
+   Returns stdout as snapshot.
+4. `GET /api/v1/events?limit=N` → fixture `power.events` (mock) or `logs/power-events.log` (live).
+5. `GET /api/v1/healthz` → API process health (not lab health).
+6. `GET /api/v1/schema` → JSON Schema document.
+
+### Security Boundaries
+
+- All API endpoints `GET`/`HEAD` only; others → `405 Allow: GET`
+- Server never runs user-supplied command; live command + args fixed
+- Static files only from `public/`; encoded path traversal rejected
+- Default bind `127.0.0.1`
+- CSP: `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'`
+- No `BMC_PASS`, `BMC_USER`, SSH keys, cloud-init seeds ever returned
+- Lab project never written to
+
+---
+
+## 9. DC3 Control — Authenticated Control Plane (:8766)
+
+### Runtime Architecture
+
+```text
+Browser (Control)
+  plain HTML/CSS/JS (ES modules)
+         |
+         |  POST /api/v1/auth/login
+         |  POST /api/v1/control/preview
+         |  POST /api/v1/control/execute
+         |  GET  /api/v1/control/jobs
+         |  GET  /api/v1/control/audit
+         v
+Python Control  (127.0.0.1:8766, control/server.py)
+         |
+         +-- auth.py          # scrypt, sessions, CSRF, rate limit
+         +-- actions.py       # Allowlisted action registry + validation
+         +-- runner.py        # shell=False, fixed argv, timeout, redaction
+         +-- jobs.py          # Serialized job queue (one at a time)
+         +-- audit.py         # Append-only JSONL audit log
+         |
+         +-- lab-manager.sh / fault.sh  (fixed argv, --dry-run for preview)
+```
+
+### Components
+
+| Component | Responsibility |
+|---|---|
+| `control/server.py` | HTTP server, routing, auth enforcement, static files |
+| `control/auth.py` | scrypt passwords, HttpOnly sessions, CSRF, login rate limit |
+| `control/actions.py` | Allowlisted action registry, typed validation, argv builder |
+| `control/runner.py` | Safe execution: `shell=False`, sanitized env, timeout, redaction |
+| `control/jobs.py` | Serialized mutation job queue (one at a time) |
+| `control/audit.py` | Append-only JSONL audit log with secret redaction |
+| `control/manage_users.py` | Local CLI to create operator accounts |
+| `control/public/` | Login page + dashboard (Manage, Jobs, Audit tabs) |
+
+### Action Execution Flow
+
+```
+Preview (POST /preview)  → validate against snapshot → native --dry-run or simulated argv
+                              → return preview + one-time confirm token (5 min TTL)
+
+Confirm (UI modal)       → exact targets, effect, argv; destructive = type target name
+
+Execute (POST /execute)  → verify token, revalidate → enqueue job (202 + job ID)
+                              → worker: fixed argv, shell=False, stdin=DEVNULL,
+                                 sanitized env, timeout + process-group kill
+                              → append audit entry
+
+Refresh                  → poll job status → poll snapshot → show partial/interrupted honestly
+```
+
+**Concurrency:** One mutating job at a time. Lab's `.state/lab.lock` = authoritative guard.
+
+### Security Baseline
+
+- Bind `127.0.0.1:8766`; remote only via authenticated TLS reverse proxy
+- Single local operator initially; scrypt hash in `.state/control/users.json` (0600); no default password
+- Server-side sessions: `HttpOnly`, `SameSite=Strict`, idle/absolute timeout
+- CSRF token header on every POST; Origin check; strict JSON schema; body-size limit; login rate limit
+- Role checks server-side (`viewer` < `operator` < `admin`)
+- No CORS, no arbitrary commands, no user-supplied paths/flags
+- BMC credentials never enter UI, API, argv, or audit
+- Audit log append-only, redacted; no `BMC_PASS`, keys, seeds
+
+---
+
+## 10. State, Portability & Safety
 
 | Path | Purpose |
 |---|---|
 | `images/` | Baked read-only base images |
-| `overlays/` | Per-VM qcow2 overlays |
+| `overlays/` | Per-VM qcow2 overlays (relative backing paths) |
 | `keys/` | Per-host SSH keys |
-| `logs/` | Runtime logs such as `power-events.log` |
-| `.state/` | XML, seeds, console sockets, checksums, BMC and console state |
-| `master/` | Upstream base qcow2, gitignored |
+| `logs/` | Runtime logs (e.g., `power-events.log`) |
+| `.state/` | XML, seeds, console sockets, checksums, BMC/console state, control users/sessions/audit |
+| `master/` | Upstream base qcow2 (gitignored, mode 0444) |
 
-Portability relies on three behaviors:
+**Portability relies on:**
+1. Every script resolves `LAB_ROOT` from its own path (not hardcoded install dir)
+2. Overlay backing paths computed relative to `OVERLAYS_DIR` (move repo → no qcow2 chain break)
+3. Before VM start, `qemu-img rebase -u` updates backing-file metadata to current relative path
 
-1. Every script resolves `LAB_ROOT` from its own path, not from a hardcoded install directory.
-2. Overlay backing paths are computed relative to `OVERLAYS_DIR`, so moving the repository does not break the qcow2 chain.
-3. Before a VM starts, `qemu-img rebase -u` updates only the backing-file metadata to the current relative path.
+Base image = immutable. `doctor` rejects writable base images. `build` records checksums under `.state/checksums/` and refuses if base image changes unexpectedly. Overlays = disposable.
 
-The base image is treated as immutable. `doctor` rejects writable base images, and `build` records checksums under `.state/checksums/` and refuses to proceed if a base image changes unexpectedly. Overlays are disposable.
+---
 
-## 9. Known limitations
+## 11. Known Limitations
 
-- LLDP cannot prove point-to-point cabling on a shared QEMU Linux bridge; it is opt-in and disabled by default.
-- `net-lag`, `net-loss`, and `net-drop` shape host-to-guest egress only.
-- `net-reload` refuses while lab VMs are running. With the default `NET_ISOLATE=true`, it also refuses because the scoped `inet dc3_lab` table would be recreated in place; use a rebuild path for network changes.
-- The OT device simulators are scaffolds; only the power daemon and its offline policy tests are implemented.
-- BMC endpoints, firewall appliances, and network operating systems are emulated. Vendor image slots fall back to Debian-based images when the vendor qcow2 is absent.
-- `tests/run.sh` is static. Live behavior depends on the host and must be validated with `doctor`, `start`, `provision`, and `smoke-check`.
+- LLDP cannot prove point-to-point cabling on shared QEMU Linux bridge; opt-in, disabled by default.
+- `net-lag`/`net-loss`/`net-drop` shape host→guest egress only.
+- `net-reload` refuses while lab VMs running. With `NET_ISOLATE=true`, also refuses (scoped `inet dc3_lab` table recreated in-place not supported; use rebuild path).
+- OT device simulators = scaffolds; only power daemon + offline policy tests implemented.
+- BMC endpoints, firewall appliances, network OS = emulated. Vendor image slots fall back to Debian-based images when vendor qcow2 absent.
+- `tests/run.sh` = static. Live behaviour depends on host; validate with `doctor`, `start`, `provision`, `smoke-check`.
 
-## 10. References
+---
+
+## 12. References
 
 - [Tier-3 cabling matrix](../profiles/tier3-dc/cabling.md)
-- [Power-to-compute policy](../SPEC.md)
+- [Power-to-compute policy](../SPEC.md#14-power-to-compute-policy-truth-table)
 - [OT README](../ot/README.md)
 - [Configuration defaults](../config.sh)
 - [Tier-3 profile](../profiles/tier3-dc/profile.conf)

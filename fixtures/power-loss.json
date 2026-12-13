@@ -1,0 +1,1033 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-12T18:30:00Z",
+  "read_only": true,
+  "lab": {
+    "profile": "tier3-dc",
+    "root_name": "datacenter-L-III",
+    "commit": "c8f2c75",
+    "collector": "status-json/1.0",
+    "mock": true,
+    "air_gap": {
+      "enabled": true,
+      "between": [
+        "path-a",
+        "path-b"
+      ]
+    }
+  },
+  "summary": {
+    "nodes_total": 12,
+    "nodes_running": 10,
+    "nodes_stopped": 2,
+    "faults_active": 0,
+    "power_condition": "DUAL_FEED_LOSS",
+    "partial": false
+  },
+  "nodes": [
+    {
+      "id": "mmr-a",
+      "role": "main",
+      "tier": "mmr",
+      "state": "running",
+      "oob_ip": "10.255.0.11",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.11",
+          "mac": "52:54:00:dc:1e:0b",
+          "iface": "vnet110",
+          "link": "up"
+        },
+        {
+          "name": "transit",
+          "nic": 1,
+          "ip": "10.200.0.21",
+          "mac": "52:54:00:dc:1f:0b",
+          "iface": "vnet111",
+          "link": "up"
+        },
+        {
+          "name": "wan",
+          "nic": 2,
+          "ip": null,
+          "mac": "52:54:00:dc:20:0b",
+          "iface": "vnet112",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6251,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5001,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "CLOSED",
+          "b": "CLOSED"
+        },
+        "fenced": false
+      }
+    },
+    {
+      "id": "mmr-b",
+      "role": "main",
+      "tier": "mmr",
+      "state": "running",
+      "oob_ip": "10.255.0.12",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.12",
+          "mac": "52:54:00:dc:1e:0c",
+          "iface": "vnet120",
+          "link": "up"
+        },
+        {
+          "name": "transit",
+          "nic": 1,
+          "ip": "10.200.0.22",
+          "mac": "52:54:00:dc:1f:0c",
+          "iface": "vnet121",
+          "link": "up"
+        },
+        {
+          "name": "wan",
+          "nic": 2,
+          "ip": null,
+          "mac": "52:54:00:dc:20:0c",
+          "iface": "vnet122",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6252,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5002,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "CLOSED",
+          "b": "CLOSED"
+        },
+        "fenced": false
+      }
+    },
+    {
+      "id": "fw-a",
+      "role": "main",
+      "tier": "fw",
+      "state": "running",
+      "oob_ip": "10.255.0.13",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.13",
+          "mac": "52:54:00:dc:1e:0d",
+          "iface": "vnet130",
+          "link": "up"
+        },
+        {
+          "name": "transit",
+          "nic": 1,
+          "ip": "10.200.0.23",
+          "mac": "52:54:00:dc:1f:0d",
+          "iface": "vnet131",
+          "link": "up"
+        },
+        {
+          "name": "path-a",
+          "nic": 2,
+          "ip": "10.30.0.23",
+          "mac": "52:54:00:dc:20:0d",
+          "iface": "vnet132",
+          "link": "up"
+        },
+        {
+          "name": "path-b",
+          "nic": 3,
+          "ip": "10.40.0.23",
+          "mac": "52:54:00:dc:21:0d",
+          "iface": "vnet133",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6253,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5003,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "CLOSED",
+          "b": "CLOSED"
+        },
+        "fenced": false
+      }
+    },
+    {
+      "id": "fw-b",
+      "role": "standby",
+      "tier": "fw",
+      "state": "running",
+      "oob_ip": "10.255.0.14",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.14",
+          "mac": "52:54:00:dc:1e:0e",
+          "iface": "vnet140",
+          "link": "up"
+        },
+        {
+          "name": "transit",
+          "nic": 1,
+          "ip": "10.200.0.24",
+          "mac": "52:54:00:dc:1f:0e",
+          "iface": "vnet141",
+          "link": "up"
+        },
+        {
+          "name": "path-a",
+          "nic": 2,
+          "ip": "10.30.0.24",
+          "mac": "52:54:00:dc:20:0e",
+          "iface": "vnet142",
+          "link": "up"
+        },
+        {
+          "name": "path-b",
+          "nic": 3,
+          "ip": "10.40.0.24",
+          "mac": "52:54:00:dc:21:0e",
+          "iface": "vnet143",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6254,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5004,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "CLOSED",
+          "b": "CLOSED"
+        },
+        "fenced": false
+      }
+    },
+    {
+      "id": "spine-a",
+      "role": "main",
+      "tier": "spine",
+      "state": "running",
+      "oob_ip": "10.255.0.15",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.15",
+          "mac": "52:54:00:dc:1e:0f",
+          "iface": "vnet150",
+          "link": "up"
+        },
+        {
+          "name": "transit",
+          "nic": 1,
+          "ip": "10.200.0.25",
+          "mac": "52:54:00:dc:1f:0f",
+          "iface": "vnet151",
+          "link": "up"
+        },
+        {
+          "name": "path-a",
+          "nic": 2,
+          "ip": "10.30.0.25",
+          "mac": "52:54:00:dc:20:0f",
+          "iface": "vnet152",
+          "link": "up"
+        },
+        {
+          "name": "path-b",
+          "nic": 3,
+          "ip": "10.40.0.25",
+          "mac": "52:54:00:dc:21:0f",
+          "iface": "vnet153",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6255,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5005,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "CLOSED",
+          "b": "CLOSED"
+        },
+        "fenced": false
+      }
+    },
+    {
+      "id": "spine-b",
+      "role": "standby",
+      "tier": "spine",
+      "state": "running",
+      "oob_ip": "10.255.0.16",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.16",
+          "mac": "52:54:00:dc:1e:10",
+          "iface": "vnet160",
+          "link": "up"
+        },
+        {
+          "name": "transit",
+          "nic": 1,
+          "ip": "10.200.0.26",
+          "mac": "52:54:00:dc:1f:10",
+          "iface": "vnet161",
+          "link": "up"
+        },
+        {
+          "name": "path-a",
+          "nic": 2,
+          "ip": "10.30.0.26",
+          "mac": "52:54:00:dc:20:10",
+          "iface": "vnet162",
+          "link": "up"
+        },
+        {
+          "name": "path-b",
+          "nic": 3,
+          "ip": "10.40.0.26",
+          "mac": "52:54:00:dc:21:10",
+          "iface": "vnet163",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6256,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5006,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "CLOSED",
+          "b": "CLOSED"
+        },
+        "fenced": false
+      }
+    },
+    {
+      "id": "leaf-a1",
+      "role": "main",
+      "tier": "leaf",
+      "state": "running",
+      "oob_ip": "10.255.0.17",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.17",
+          "mac": "52:54:00:dc:1e:11",
+          "iface": "vnet170",
+          "link": "up"
+        },
+        {
+          "name": "path-a",
+          "nic": 1,
+          "ip": "10.30.0.27",
+          "mac": "52:54:00:dc:1f:11",
+          "iface": "vnet171",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6257,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5007,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "CLOSED",
+          "b": "CLOSED"
+        },
+        "fenced": false
+      }
+    },
+    {
+      "id": "leaf-b1",
+      "role": "standby",
+      "tier": "leaf",
+      "state": "running",
+      "oob_ip": "10.255.0.18",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.18",
+          "mac": "52:54:00:dc:1e:12",
+          "iface": "vnet180",
+          "link": "up"
+        },
+        {
+          "name": "path-b",
+          "nic": 1,
+          "ip": "10.40.0.28",
+          "mac": "52:54:00:dc:1f:12",
+          "iface": "vnet181",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6258,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5008,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "CLOSED",
+          "b": "CLOSED"
+        },
+        "fenced": false
+      }
+    },
+    {
+      "id": "srv-main-01",
+      "role": "node",
+      "tier": "server",
+      "state": "stopped",
+      "oob_ip": "10.255.0.19",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.19",
+          "mac": "52:54:00:dc:1e:13",
+          "iface": "vnet190",
+          "link": "up"
+        },
+        {
+          "name": "path-a",
+          "nic": 1,
+          "ip": "10.30.0.29",
+          "mac": "52:54:00:dc:1f:13",
+          "iface": "vnet191",
+          "link": "up"
+        },
+        {
+          "name": "path-b",
+          "nic": 2,
+          "ip": "10.40.0.29",
+          "mac": "52:54:00:dc:20:13",
+          "iface": "vnet192",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6259,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5009,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "OPEN",
+          "b": "OPEN"
+        },
+        "fenced": true
+      }
+    },
+    {
+      "id": "srv-main-02",
+      "role": "node",
+      "tier": "server",
+      "state": "stopped",
+      "oob_ip": "10.255.0.20",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.20",
+          "mac": "52:54:00:dc:1e:14",
+          "iface": "vnet200",
+          "link": "up"
+        },
+        {
+          "name": "path-a",
+          "nic": 1,
+          "ip": "10.30.0.30",
+          "mac": "52:54:00:dc:1f:14",
+          "iface": "vnet201",
+          "link": "up"
+        },
+        {
+          "name": "path-b",
+          "nic": 2,
+          "ip": "10.40.0.30",
+          "mac": "52:54:00:dc:20:14",
+          "iface": "vnet202",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6260,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5010,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "OPEN",
+          "b": "OPEN"
+        },
+        "fenced": true
+      }
+    },
+    {
+      "id": "srv-standby-01",
+      "role": "node",
+      "tier": "server",
+      "state": "running",
+      "oob_ip": "10.255.0.21",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.21",
+          "mac": "52:54:00:dc:1e:15",
+          "iface": "vnet210",
+          "link": "up"
+        },
+        {
+          "name": "path-b",
+          "nic": 1,
+          "ip": "10.40.0.31",
+          "mac": "52:54:00:dc:1f:15",
+          "iface": "vnet211",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6261,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5011,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "CLOSED",
+          "b": "CLOSED"
+        },
+        "fenced": false
+      }
+    },
+    {
+      "id": "bms-node-01",
+      "role": "node",
+      "tier": "bms",
+      "state": "running",
+      "oob_ip": "10.255.0.22",
+      "networks": [
+        {
+          "name": "oob",
+          "nic": 0,
+          "ip": "10.255.0.22",
+          "mac": "52:54:00:dc:1e:16",
+          "iface": "vnet220",
+          "link": "up"
+        },
+        {
+          "name": "path-a",
+          "nic": 1,
+          "ip": "10.30.0.32",
+          "mac": "52:54:00:dc:1f:16",
+          "iface": "vnet221",
+          "link": "up"
+        },
+        {
+          "name": "path-b",
+          "nic": 2,
+          "ip": "10.40.0.32",
+          "mac": "52:54:00:dc:20:16",
+          "iface": "vnet222",
+          "link": "up"
+        }
+      ],
+      "bmc": {
+        "driver": "vbmc",
+        "address": "127.0.0.1",
+        "port": 6262,
+        "state": "running",
+        "alternates": []
+      },
+      "console": {
+        "port": 5012,
+        "state": "up"
+      },
+      "health": {
+        "state": "unknown",
+        "checks": []
+      },
+      "power": {
+        "feeds": {
+          "a": "CLOSED",
+          "b": "CLOSED"
+        },
+        "fenced": false
+      }
+    }
+  ],
+  "networks": [
+    {
+      "name": "oob",
+      "libvirt_name": "dc3-oob",
+      "bridge": "br-dc3-oob",
+      "cidr": "10.255.0.0/24",
+      "managed": true,
+      "nat": true,
+      "dhcp": true,
+      "gateway": "10.255.0.1",
+      "state": "active"
+    },
+    {
+      "name": "transit",
+      "libvirt_name": "dc3-trn",
+      "bridge": "br-dc3-trn",
+      "cidr": "10.200.0.0/24",
+      "managed": true,
+      "nat": false,
+      "dhcp": false,
+      "gateway": "10.200.0.1",
+      "state": "active"
+    },
+    {
+      "name": "path-a",
+      "libvirt_name": "dc3-pa",
+      "bridge": "br-dc3-pa",
+      "cidr": "10.30.0.0/24",
+      "managed": true,
+      "nat": false,
+      "dhcp": false,
+      "gateway": "10.30.0.1",
+      "state": "active"
+    },
+    {
+      "name": "path-b",
+      "libvirt_name": "dc3-pb",
+      "bridge": "br-dc3-pb",
+      "cidr": "10.40.0.0/24",
+      "managed": true,
+      "nat": false,
+      "dhcp": false,
+      "gateway": "10.40.0.1",
+      "state": "active"
+    },
+    {
+      "name": "wan",
+      "libvirt_name": "default",
+      "bridge": "",
+      "cidr": null,
+      "managed": false,
+      "nat": true,
+      "dhcp": true,
+      "gateway": null,
+      "state": "external"
+    }
+  ],
+  "links": [
+    {
+      "source": "mmr-a",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "mmr-a",
+      "source_nic": 1,
+      "network": "transit",
+      "plane": "transit"
+    },
+    {
+      "source": "mmr-a",
+      "source_nic": 2,
+      "network": "wan",
+      "plane": "wan"
+    },
+    {
+      "source": "mmr-b",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "mmr-b",
+      "source_nic": 1,
+      "network": "transit",
+      "plane": "transit"
+    },
+    {
+      "source": "mmr-b",
+      "source_nic": 2,
+      "network": "wan",
+      "plane": "wan"
+    },
+    {
+      "source": "fw-a",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "fw-a",
+      "source_nic": 1,
+      "network": "transit",
+      "plane": "transit"
+    },
+    {
+      "source": "fw-a",
+      "source_nic": 2,
+      "network": "path-a",
+      "plane": "path-a"
+    },
+    {
+      "source": "fw-a",
+      "source_nic": 3,
+      "network": "path-b",
+      "plane": "path-b"
+    },
+    {
+      "source": "fw-b",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "fw-b",
+      "source_nic": 1,
+      "network": "transit",
+      "plane": "transit"
+    },
+    {
+      "source": "fw-b",
+      "source_nic": 2,
+      "network": "path-a",
+      "plane": "path-a"
+    },
+    {
+      "source": "fw-b",
+      "source_nic": 3,
+      "network": "path-b",
+      "plane": "path-b"
+    },
+    {
+      "source": "spine-a",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "spine-a",
+      "source_nic": 1,
+      "network": "transit",
+      "plane": "transit"
+    },
+    {
+      "source": "spine-a",
+      "source_nic": 2,
+      "network": "path-a",
+      "plane": "path-a"
+    },
+    {
+      "source": "spine-a",
+      "source_nic": 3,
+      "network": "path-b",
+      "plane": "path-b"
+    },
+    {
+      "source": "spine-b",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "spine-b",
+      "source_nic": 1,
+      "network": "transit",
+      "plane": "transit"
+    },
+    {
+      "source": "spine-b",
+      "source_nic": 2,
+      "network": "path-a",
+      "plane": "path-a"
+    },
+    {
+      "source": "spine-b",
+      "source_nic": 3,
+      "network": "path-b",
+      "plane": "path-b"
+    },
+    {
+      "source": "leaf-a1",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "leaf-a1",
+      "source_nic": 1,
+      "network": "path-a",
+      "plane": "path-a"
+    },
+    {
+      "source": "leaf-b1",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "leaf-b1",
+      "source_nic": 1,
+      "network": "path-b",
+      "plane": "path-b"
+    },
+    {
+      "source": "srv-main-01",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "srv-main-01",
+      "source_nic": 1,
+      "network": "path-a",
+      "plane": "path-a"
+    },
+    {
+      "source": "srv-main-01",
+      "source_nic": 2,
+      "network": "path-b",
+      "plane": "path-b"
+    },
+    {
+      "source": "srv-main-02",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "srv-main-02",
+      "source_nic": 1,
+      "network": "path-a",
+      "plane": "path-a"
+    },
+    {
+      "source": "srv-main-02",
+      "source_nic": 2,
+      "network": "path-b",
+      "plane": "path-b"
+    },
+    {
+      "source": "srv-standby-01",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "srv-standby-01",
+      "source_nic": 1,
+      "network": "path-b",
+      "plane": "path-b"
+    },
+    {
+      "source": "bms-node-01",
+      "source_nic": 0,
+      "network": "oob",
+      "plane": "oob"
+    },
+    {
+      "source": "bms-node-01",
+      "source_nic": 1,
+      "network": "path-a",
+      "plane": "path-a"
+    },
+    {
+      "source": "bms-node-01",
+      "source_nic": 2,
+      "network": "path-b",
+      "plane": "path-b"
+    }
+  ],
+  "faults": [],
+  "fault_table": {
+    "state": "absent",
+    "name": "dc3_lab_fault"
+  },
+  "power": {
+    "condition": "DUAL_FEED_LOSS",
+    "path_a": "OPEN",
+    "path_b": "OPEN",
+    "daemon": {
+      "state": "running",
+      "armed": true,
+      "dry_run": false,
+      "last_event_at": "2026-12-12T18:28:40Z"
+    },
+    "events": [
+      {
+        "timestamp": "2026-12-12T18:28:30Z",
+        "event": "breaker-state",
+        "path_a": "OPEN",
+        "path_b": "OPEN",
+        "condition": "DUAL_FEED_LOSS",
+        "armed": true,
+        "dry_run": false,
+        "fenced": []
+      },
+      {
+        "timestamp": "2026-12-12T18:28:40Z",
+        "event": "dual-feed-loss",
+        "path_a": "OPEN",
+        "path_b": "OPEN",
+        "action": "fence-srv-main",
+        "armed": true,
+        "targets": [
+          "srv-main-01",
+          "srv-main-02"
+        ]
+      },
+      {
+        "timestamp": "2026-12-12T18:28:41Z",
+        "event": "fence-completed",
+        "target": "srv-main-01",
+        "action": "off",
+        "rc": 0
+      },
+      {
+        "timestamp": "2026-12-12T18:28:42Z",
+        "event": "fence-completed",
+        "target": "srv-main-02",
+        "action": "off",
+        "rc": 0
+      }
+    ]
+  },
+  "errors": []
+}

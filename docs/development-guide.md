@@ -1,59 +1,94 @@
-# Development guide
+# Development Guide
 
-This is the working guide for changing the lab. For first-time host setup, see [CONTRIBUTING.md](../CONTRIBUTING.md). For design context, see [Architecture](architecture.md).
+This is the working guide for changing the **Lab**, **DC3 Console**, or **DC3 Control**. For first-time host setup, see [CONTRIBUTING.md](../CONTRIBUTING.md). For design context, see [Architecture](architecture.md).
 
-## 1. Fast feedback
+---
 
-Run these from the repository root:
+## 1. Fast Feedback
+
+Run these from the repository root (`/opt/qemu/datacenter-L-III`):
 
 ```bash
-# Full static gate
+# Lab static gate (no VMs)
 bash tests/run.sh
 
 # Targeted power-policy tests
 python3 tests/test-power-daemon.py
 
-# Syntax and ShellCheck for scripts you changed
-bash -n lab-manager.sh fault.sh lib/*.sh profiles/*/*.sh tests/run.sh
-shellcheck -x lab-manager.sh fault.sh lib/*.sh profiles/*/*.sh tests/run.sh
+# UI + Control unit & integration tests
+python3 -m unittest discover -s tests -v
+
+# Syntax & ShellCheck for shell scripts
+bash -n run.sh lab-manager.sh fault.sh lib/*.sh profiles/*/*.sh tests/run.sh
+shellcheck -x run.sh lab-manager.sh fault.sh lib/*.sh profiles/*/*.sh tests/run.sh
+
+# Python bytecode compile check
+python3 -m compileall -q server control tests
 ```
 
-`tests/run.sh` skips ShellCheck if it is not installed and skips XML well-formedness if `xmllint` is not installed. Install both for the full gate:
+`tests/run.sh` skips ShellCheck if not installed and skips XML well-formedness if `xmllint` not installed. Install for full gate:
 
 ```bash
 sudo apt-get install -y shellcheck libxml2-utils
 ```
 
-## 2. What the test gate covers
+---
 
-`tests/run.sh` is static; it does not boot VMs. It currently checks:
+## 2. What the Test Gate Covers
 
-1. Corrupted binaries are not masquerading as shell scripts.
-2. `bash -n` for every tracked shell script.
-3. `shellcheck -x` when available.
-4. Default configuration validation and derived addresses.
-5. Negative validation cases: bad OOB IPs, duplicate BMC ports, bad overrides, invalid CIDRs, unknown networks, invalid boot modes, and invalid roles.
-6. OOB network XML and its static DHCP lease.
-7. Non-OOB managed networks remain DHCP-free in libvirt.
-8. The externally managed WAN is never rendered.
-9. The Path A / Path B air-gap rules are present and scoped to `inet dc3_lab`.
-10. IPv4/CIDR helper behavior.
-11. Vendor image slot fallback.
-12. Offline power-to-compute policy, safety, CLI, and fake-double tests.
-13. `tier3-dc` profile validation and its 12-node roster.
-14. Operational scripts contain no literal VM hostnames or IPs; values live in configuration.
-15. LLDP forwarding plans name only lab-managed bridges.
-16. Tier-3 provision rendering is variable-driven and idempotent.
+### Lab Static Gate (`bash tests/run.sh`)
 
-Do not weaken a check to make a change pass. Fix the configuration or behavior instead, or add a regression test when the check cannot express the new requirement.
+Static; no VM boot. Checks:
 
-## 3. Manual lab validation
+1. Corrupted binaries not masquerading as shell scripts
+2. `bash -n` for every tracked shell script
+3. `shellcheck -x` when available
+4. Default config validation & derived addresses
+5. Negative validation: bad OOB IPs, duplicate BMC ports, bad overrides, invalid CIDRs, unknown networks, invalid boot modes, invalid roles
+6. OOB network XML + static DHCP lease
+7. Non-OOB managed networks remain DHCP-free in libvirt
+8. Externally managed WAN never rendered
+9. Path A / Path B air-gap rules present & scoped to `inet dc3_lab`
+10. IPv4/CIDR helper behavior
+11. Vendor image slot fallback
+12. Offline power-to-compute policy, safety, CLI, fake-double tests
+13. `tier3-dc` profile validation & 12-node roster
+14. Operational scripts contain no literal VM hostnames/IPs; values in config
+15. LLDP forwarding plans name only lab-managed bridges
+16. Tier-3 provision rendering is variable-driven & idempotent
 
-Static tests are necessary but not sufficient. For changes that affect boot, networking, provisioning, or BMC behavior, validate on the lab host:
+**Do not weaken a check to make a change pass.** Fix config/behavior instead, or add regression test when check can't express new requirement.
+
+### UI + Control Tests (`python3 -m unittest discover -s tests`)
+
+| Module | Coverage |
+|---|---|
+| `test_schema.py` | JSON Schema validation for every fixture; summary/relationship consistency; secret scan |
+| `test_server.py` | Snapshot, events, healthz, schema, static files, 405 responses, path traversal, live-mode failure, power log reader |
+| `test_frontend.py` | Required files; no frameworks/build artifacts; no DOM HTML sinks; no hardcoded lab values; import resolution; run-script standards; read-only server construction |
+| `test_control_auth.py` | Auth, sessions, CSRF, rate limiting, login/logout |
+| `test_control_actions.py` | Action registry, validation, argv building, dry-run support |
+| `test_control_runner.py` | Fake mode, redaction, timeout, process-group kill |
+| `test_control_server.py` | Integration: login, preview, execute, jobs, audit, mutations disabled/enabled |
+| `browser-checklist.md` | Manual browser checks per screen/state |
+
+**Static source rules** — frontend tests fail if `public/` contains:
+- `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(`, `new Function`
+- Framework names or build artifacts
+- Hardcoded lab node names, IPs, bridge names, profile names
+- Secret markers or external URLs
+
+**Server tests fail** if live path uses `shell=True`, `os.system`, or method other than `GET`/`HEAD` for data access.
+
+---
+
+## 3. Manual Lab Validation
+
+Static tests necessary but not sufficient. For changes affecting boot, networking, provisioning, BMC:
 
 ```bash
 ./lab-manager.sh --profile tier3-dc doctor
-./lab-manager.sh build-image          # first run or after changing the base
+./lab-manager.sh build-image          # first run or after changing base
 ./lab-manager.sh --profile tier3-dc build
 ./lab-manager.sh --profile tier3-dc start
 ./lab-manager.sh --profile tier3-dc provision
@@ -61,9 +96,9 @@ Static tests are necessary but not sufficient. For changes that affect boot, net
 ./lab-manager.sh --profile tier3-dc status
 ```
 
-Use `--host <vm>` to limit an operation to one VM while debugging. Use `console <vm>` for the OOB serial console.
+Use `--host <vm>` to limit to one VM while debugging. Use `console <vm>` for OOB serial console.
 
-For a fault change, start with a dry run, inject, inspect, and reset:
+For fault changes, dry-run → inject → inspect → reset:
 
 ```bash
 ./fault.sh --profile tier3-dc --dry-run net-loss srv-main-01 10 --net path-a
@@ -72,26 +107,68 @@ For a fault change, start with a dry run, inject, inspect, and reset:
 ./fault.sh --profile tier3-dc reset
 ```
 
-`fault.sh reset` removes injected network, link, and disk state. It does not power off or power on VMs by itself.
+`fault.sh reset` removes injected network/link/disk state; does not power VMs.
 
-`lab-manager.sh reset` is a full rebuild: it recreates overlays, boots, provisions, and runs `smoke-check`. `destroy` removes the lab domains, BMC entries, overlays, keys, and console sockets; a full destroy also removes the lab networks. Both are destructive; `-y` skips the confirmation prompt for automation.
+`lab-manager.sh reset` = full rebuild (recreate overlays, boot, provision, smoke-check). `destroy` = remove domains, BMC, overlays, keys, sockets, networks. Both destructive; `-y` skips confirmation.
 
-## 4. Configuration changes
+---
+
+## 4. Running the Servers
+
+### DC3 Console (Read-Only, :8765)
+
+```bash
+# Mock mode (no lab required)
+./run.sh console --mock
+
+# Live mode (requires lab)
+./run.sh console --live --profile tier3-dc
+```
+
+Open <http://127.0.0.1:8765>. Fixture selector in header: `all-running`, `partial`, `faults`, `power-loss`, `empty`.
+
+### DC3 Control (Authenticated, :8766)
+
+```bash
+# Create operator (once)
+python3 -m control.manage_users alice --role operator
+
+# Mock mode (fake mutations, safe for dev)
+./run.sh control --mock
+
+# Live mode with real mutations
+./run.sh control --live --profile tier3-dc --enable-mutations
+```
+
+Open <http://127.0.0.1:8766>. Sign in → Manage / Jobs / Audit tabs.
+
+### Server Options
+
+```bash
+./run.sh console [--mock|--live] [--fixture NAME] [--lab-root PATH] [--profile NAME] [--bind ADDR] [--port PORT] [--timeout SEC]
+./run.sh control [--mock|--live] [--fixture NAME] [--lab-root PATH] [--profile NAME] [--bind ADDR] [--port PORT] [--timeout SEC] [--enable-mutations]
+```
+
+Defaults: mode=`mock`, fixture=`all-running`, bind=`127.0.0.1`, console port=`8765`, control port=`8766`, profile=`tier3-dc`, lab root=`DC3_LAB_ROOT` or `..`, timeout=`10` sec.
+
+---
+
+## 5. Configuration Changes
 
 ### Precedence
 
-The effective configuration is assembled in this order:
+Effective config assembled in order:
 
-1. Defaults in `config.sh`.
-2. `config.local.sh`, if present.
-3. The active `profiles/<name>/profile.conf`.
-4. Per-host defaults derived in `config.sh` (for example `VM_INDEX` and BMC ports).
+1. Defaults in `config.sh`
+2. `config.local.sh` (if present)
+3. Active `profiles/<name>/profile.conf`
+4. Per-host defaults derived in `config.sh` (`VM_INDEX`, BMC ports)
 
-The profile is sourced after `config.local.sh`, so the profile can override a local value. To change a value that the profile declares, use a copy of the profile or a custom profile rather than relying on `config.local.sh`.
+Profile sourced after `config.local.sh` → profile can override local. To change a profile-declared value, use a profile copy or custom profile (not `config.local.sh`).
 
-### Validate configuration directly
+### Validate Configuration Directly
 
-`doctor` runs `config_validate`, but you can run it directly while iterating:
+`doctor` runs `config_validate`; run directly while iterating:
 
 ```bash
 ACTIVE_PROFILE=tier3-dc bash -c '
@@ -106,89 +183,82 @@ ACTIVE_PROFILE=tier3-dc bash -c '
 '
 ```
 
-### Add or change a VM
+### Add/Change a VM
 
-Edit the active profile, not an operational script. At minimum:
+Edit active profile, not operational scripts. Minimum:
+- `VM_LIST` order (defines `VM_INDEX`, NIC order, derived addresses, BMC ports)
+- `VM_ROLE`, `VM_NETS`, `VM_IP`, `VM_MAC`
+- Optional: `VM_VCPU`, `VM_RAM_MB`, `VM_IMAGE`, `VM_BOOT_MODE`, `VM_BMC_DRIVER`, `VM_NET_IP`
+- Fabric arrays/peer maps if VM participates in tier3 fabric
+- [cabling.md](../profiles/tier3-dc/cabling.md) if NIC order/wiring changes
 
-- `VM_LIST` order (it defines `VM_INDEX`, NIC order, derived addresses, and BMC ports).
-- `VM_ROLE`, `VM_NETS`, `VM_IP`, and `VM_MAC`.
-- Optional overrides such as `VM_VCPU`, `VM_RAM_MB`, `VM_IMAGE`, `VM_BOOT_MODE`, `VM_BMC_DRIVER`, and `VM_NET_IP`.
-- Fabric arrays and peer maps if the VM participates in the tier3 fabric.
-- [cabling.md](../profiles/tier3-dc/cabling.md) if NIC order or wiring changes.
+Validation enforces: unique OOB addresses, unique MACs (incl. derived per-NIC), unique BMC ports, valid roles/boot modes/network membership, non-colliding derived addresses.
 
-Requirements enforced by validation include unique OOB addresses, unique MACs (including derived per-NIC MACs), unique BMC ports, valid roles, valid boot modes, valid network membership, and non-colliding derived addresses.
+### Add/Change a Network
 
-### Add or change a network
+Update `NET_*` arrays in `config.sh` or active profile:
+- `NET_LIST`, `NET_NAME`, `NET_BRIDGE`, `NET_CIDR`, `NET_NAT`, `NET_DHCP`, `NET_MANAGED`
 
-Update the `NET_*` arrays in `config.sh` or the active profile:
+Add network to relevant `VM_NETS`. If participates in air-gap, update `lib/net.sh` and air-gap test in `tests/run.sh`. If externally managed, `NET_MANAGED=false` + provide `NET_NAME`.
 
-- `NET_LIST`
-- `NET_NAME`
-- `NET_BRIDGE`
-- `NET_CIDR`
-- `NET_NAT`
-- `NET_DHCP`
-- `NET_MANAGED`
+`net-reload` requires all lab VMs stopped. With `NET_ISOLATE=true` (default), refuses (scoped `inet dc3_lab` table recreated in-place unsupported; use rebuild path).
 
-Add the network to the relevant `VM_NETS` entries. If the network participates in the air-gap, update `lib/net.sh` and the air-gap test in `tests/run.sh`. If it is externally managed, keep `NET_MANAGED=false` and provide its `NET_NAME`.
-
-`net-reload` requires all lab VMs to be stopped. With the default `NET_ISOLATE=true`, it refuses because recreating the scoped `inet dc3_lab` table in place is not supported; use a rebuild path for network changes.
-
-### Add a profile
+### Add a Profile
 
 Create `profiles/<name>/` with:
+- `profile.conf` → `PROFILE_NAME`, `PROFILE_DESCRIPTION`, roster, profile-specific values
+- `provision.sh` → guest configuration
+- `health.sh` → `profile_health_check`
+- Optional: `guest-fabric.sh`, `path-health.sh`, `drills.sh`
 
-- `profile.conf` defining `PROFILE_NAME`, `PROFILE_DESCRIPTION`, the roster, and profile-specific values.
-- `provision.sh` for guest configuration.
-- `health.sh` defining `profile_health_check`.
-- Optional helpers such as `guest-fabric.sh`, `path-health.sh`, and `drills.sh`.
-
-Then run:
-
+Then:
 ```bash
 ./lab-manager.sh --profile my-profile doctor
 bash tests/run.sh
 ```
 
-`tests/run.sh` explicitly validates `tier3-dc`; add targeted assertions for a new profile if it introduces new invariants.
+`tests/run.sh` explicitly validates `tier3-dc`; add targeted assertions for new profile invariants.
 
-### Vendor images
+### Vendor Images
 
-`VM_IMAGE` names without a slash resolve inside `IMAGES_DIR`; names with a slash are relative to `LAB_ROOT`. If a vendor image is absent, `VM_IMAGE_FALLBACK` is used when set, and `doctor` warns. Place the vendor qcow2 in `images/` and make it read-only before building:
+`VM_IMAGE` names without slash → resolve in `IMAGES_DIR`; with slash → relative to `LAB_ROOT`. If vendor image absent, `VM_IMAGE_FALLBACK` used when set; `doctor` warns. Place vendor qcow2 in `images/`, make read-only before build:
 
 ```bash
-# The tier3-dc firewall slots expect fw-opnsense.qcow2.
 chmod 0444 images/fw-opnsense.qcow2
 ```
 
-Substitute the actual slot filename for a different vendor image. Do not edit a base image in place; create a new image and rebuild overlays.
+Substitute actual slot filename. Don't edit base image in place; create new image, rebuild overlays.
 
-## 5. Lifecycle and fault changes
+---
+
+## 6. Lifecycle & Fault Changes
 
 ### `lab-manager.sh`
 
-- Add the command to the `usage` text.
-- Add it to the appropriate case lists near the bottom of the script.
-- Source values from configuration; do not add hostnames, IPs, bridges, or absolute lab paths.
-- Use `vm_require`, `target_hosts`, and the existing lib helpers.
-- Use `lock_lab` for mutations.
-- Add or extend a test when the behavior is statically checkable.
+- Add command to `usage` text
+- Add to case lists near bottom
+- Source values from config; no hostnames/IPs/bridges/absolute paths
+- Use `vm_require`, `target_hosts`, existing lib helpers
+- Use `lock_lab` for mutations
+- Add/extend test when statically checkable
 
 ### `fault.sh`
 
-- Add the command to `usage`.
-- Validate the target with `vm_require`, and validate the network with the existing helpers.
-- Resolve the interface from configuration, not from a hardcoded `vnet*` name.
-- Implement a `--dry-run` branch before any mutation.
-- Scope nftables changes to `NFT_FAULT_TABLE` and `tc`/link changes to lab interfaces or lab domains.
-- Extend `status` and `reset` so the fault is observable and removable.
-- Add an offline test where possible.
+- Add command to `usage`
+- Validate target with `vm_require`, network with helpers
+- Resolve interface from config (not hardcoded `vnet*`)
+- Implement `--dry-run` branch before mutation
+- Scope nftables to `NFT_FAULT_TABLE`, `tc`/link to lab interfaces/domains
+- Extend `status` + `reset` so fault observable & removable
+- Add offline test where possible
 
-Do not add global firewall flushes, changes to non-lab bridges, or operations on domains outside `VM_LIST`.
+**Never:** global firewall flushes, non-lab bridges, domains outside `VM_LIST`.
 
-## 6. Debugging
+---
 
-Start with the built-in views:
+## 7. Debugging
+
+Start with built-in views:
 
 ```bash
 ./lab-manager.sh --profile tier3-dc doctor
@@ -197,9 +267,9 @@ Start with the built-in views:
 ./fault.sh --profile tier3-dc status
 ```
 
-Useful artifacts and commands:
+### Useful Artifacts & Commands
 
-| Artifact | What it shows |
+| Artifact | Shows |
 |---|---|
 | `.state/events.log` | Lab lifecycle event log |
 | `.state/logs/oob-console-<host>.log` | OOB console shim output |
@@ -207,52 +277,58 @@ Useful artifacts and commands:
 | `logs/power-events.log` | Power-daemon JSONL events |
 | `virsh -c qemu:///system list --all` | Domain state |
 | `virsh -c qemu:///system net-list --all` | libvirt network state |
-| `qemu-img info overlays/<host>.qcow2` | Overlay and backing-file state |
+| `qemu-img info overlays/<host>.qcow2` | Overlay + backing-file state |
 | `nft list table inet dc3_lab` | Air-gap rules |
 | `nft list table inet dc3_lab_fault` | Injected partition rules |
-| `tc qdisc show dev <tap>` | Injected delay/loss on a lab interface |
+| `tc qdisc show dev <tap>` | Injected delay/loss on lab interface |
 
-Firewall and traffic-control inspection may require root; use `sudo -n` if your user lacks the required capabilities.
+Firewall/TC inspection may need root; use `sudo -n` if user lacks capabilities.
 
-For script-level debugging, run the command under `bash -x`:
+### Script-Level Debugging
 
 ```bash
 bash -x ./lab-manager.sh --profile tier3-dc --host srv-main-01 status
 ```
 
-For a single guest, use the OOB console first. If SSH is unreachable but the domain is running, check the cloud-init seed, the OOB lease, and the per-host key under `keys/`.
+### Single Guest Debugging
 
-## 7. Portability checks
+OOB console first. If SSH unreachable but domain running → check cloud-init seed, OOB lease, per-host key under `keys/`.
 
-The repository is designed to move without path rewrites. After a relocation or rename:
+---
 
-1. Confirm the base image is still read-only:
+## 8. Portability Checks
+
+Repo designed to move without path rewrites. After relocation/rename:
+
+1. Confirm base image still read-only:
    ```bash
    stat -c '%a %n' images/master-debian.qcow2 images/master-net.qcow2
    ```
-2. Start a VM and confirm the overlay still points at a relative backing path:
+2. Start VM, confirm overlay points at relative backing path:
    ```bash
    ./lab-manager.sh --profile tier3-dc --host srv-main-01 start
    qemu-img info overlays/srv-main-01.qcow2 | grep 'backing file'
    ```
-3. Run the health check:
+3. Run health check:
    ```bash
    ./lab-manager.sh --profile tier3-dc smoke-check
    ```
 
-Overlays are created with `qemu-img create -b <relative-path>`, and `start` runs a metadata-only `qemu-img rebase -u` before boot. If the backing path is absolute or points outside `overlays/`, fix the overlay before continuing. Do not move a running lab.
+Overlays created with `qemu-img create -b <relative-path>`. `start` runs metadata-only `qemu-img rebase -u` before boot. If backing path absolute or outside `overlays/`, fix overlay before continuing. **Do not move a running lab.**
 
-## 8. Documentation changes
+---
 
-- Use GitHub Flavored Markdown.
-- Give every fenced block a language hint (`bash`, `text`, `python`, `mermaid`, `xml`, `json`, or `markdown`).
-- Use relative links. Do not link to a local absolute path.
-- Derive claims from scripts, configuration, or tests. If a detail cannot be verified, omit it or add `<!-- TODO: ... -->`.
-- Keep the root [README](../README.md) as the front door and put depth in `docs/`.
-- Link to the [cabling matrix](../profiles/tier3-dc/cabling.md) instead of duplicating the full NIC matrix.
-- Update cross-links when a file moves.
+## 9. Documentation Changes
 
-A quick relative-link check:
+- GitHub Flavored Markdown
+- Every fenced block has language hint (`bash`, `text`, `python`, `mermaid`, `xml`, `json`, `markdown`)
+- Relative links only; no local absolute paths
+- Derive claims from scripts/config/tests. Unverifiable → omit or `<!-- TODO: ... -->`
+- Keep root [README](../README.md) as front door; depth in `docs/`
+- Link to [cabling matrix](../profiles/tier3-dc/cabling.md) instead of duplicating NIC matrix
+- Update cross-links when file moves
+
+Quick relative-link check:
 
 ```bash
 python3 - <<'PY'
@@ -274,16 +350,20 @@ print("relative links OK")
 PY
 ```
 
-## 9. Definition of done
+---
 
-- [ ] `bash -n` passes for every modified shell script.
-- [ ] `shellcheck -x` reports zero errors for every modified shell script.
-- [ ] `bash tests/run.sh` reports zero failures.
-- [ ] `config_validate` passes for the active profile.
-- [ ] New or changed behavior has a static test when possible.
-- [ ] Fault changes are exercised and `fault.sh reset` restores the baseline.
-- [ ] Documentation is updated, including relative links and code-block language hints.
-- [ ] Topology or wiring changes update [cabling.md](../profiles/tier3-dc/cabling.md).
-- [ ] No generated state, keys, secrets, `config.local.sh`, or `.env` is staged.
-- [ ] No hardcoded VM hostnames, lab IPs, bridges, or absolute lab paths were added to operational scripts.
-- [ ] A relocation/portability check was run when paths or backing behavior changed.
+## 10. Definition of Done
+
+- [ ] `bash -n` passes for every modified shell script
+- [ ] `shellcheck -x` reports zero errors for every modified shell script
+- [ ] `bash tests/run.sh` reports zero failures
+- [ ] `config_validate` passes for active profile
+- [ ] New/changed behaviour has static test when possible
+- [ ] Fault changes exercised and `fault.sh reset` restores baseline
+- [ ] Documentation updated (relative links + code-block language hints)
+- [ ] Topology/wiring changes update [cabling.md](../profiles/tier3-dc/cabling.md)
+- [ ] No generated state, keys, secrets, `config.local.sh`, `.env` staged
+- [ ] No hardcoded VM hostnames, lab IPs, bridges, absolute lab paths added to operational scripts
+- [ ] Portability check run when paths/backing behaviour changed
+- [ ] `python3 -m unittest discover -s tests -v` passes
+- [ ] `python3 -m compileall -q server control tests` passes

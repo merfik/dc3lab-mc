@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="Read-only operations console for the Datacenter-LIII lab.">
+  <title>DC3 Console</title>
+  <link rel="stylesheet" href="/css/styles.css">
+  <link rel="icon" href="/favicon.ico" sizes="32x32" type="image/x-icon">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">DC3</span>
+      <div class="brand-text">
+        <h1>DC3 Console</h1>
+        <p>Read-only operations view</p>
+      </div>
+      <span class="badge badge-readonly">read-only</span>
+    </div>
+
+    <div class="header-controls">
+      <label class="field fixture-control" id="fixture-control" hidden>
+        <span>Scenario</span>
+        <select id="fixture-select"></select>
+      </label>
+      <div class="freshness" id="freshness" role="status" aria-live="polite">
+        <span class="freshness-dot" aria-hidden="true"></span>
+        <span id="freshness-text">Loading…</span>
+      </div>
+      <button class="button" type="button" id="refresh-button">Refresh</button>
+    </div>
+  </header>
+
+  <div class="banner banner-info" id="mode-banner" role="status" hidden></div>
+  <div class="banner banner-warn" id="global-banner" role="alert" hidden></div>
+
+  <nav class="tabs" aria-label="Console sections">
+    <button type="button" class="tab" data-view="overview" aria-current="page">Overview</button>
+    <button type="button" class="tab" data-view="topology">Topology</button>
+    <button type="button" class="tab" data-view="nodes">Nodes</button>
+    <button type="button" class="tab" data-view="faults">Faults</button>
+    <button type="button" class="tab" data-view="power">Power &amp; OT</button>
+    <button type="button" class="tab" data-view="about">About</button>
+  </nav>
+
+  <main id="main" class="main" tabindex="-1">
+    <noscript>
+      <div class="banner banner-warn">This console requires JavaScript. It has no write features.</div>
+    </noscript>
+
+    <section class="view" id="view-overview" aria-labelledby="overview-heading">
+      <div class="view-heading">
+        <div>
+          <h2 id="overview-heading">Overview</h2>
+          <p class="muted">Current snapshot for the active lab profile. Missing data is shown as unknown.</p>
+        </div>
+      </div>
+      <div id="overview-summary" class="card-grid"></div>
+      <div class="two-column">
+        <section class="panel" aria-labelledby="overview-paths-heading">
+          <h3 id="overview-paths-heading">Network planes</h3>
+          <div id="overview-paths"></div>
+        </section>
+        <section class="panel" aria-labelledby="overview-faults-heading">
+          <h3 id="overview-faults-heading">Active faults</h3>
+          <div id="overview-faults"></div>
+        </section>
+      </div>
+      <div class="two-column">
+        <section class="panel" aria-labelledby="overview-power-heading">
+          <h3 id="overview-power-heading">Power and OT</h3>
+          <div id="overview-power"></div>
+        </section>
+        <section class="panel" aria-labelledby="overview-errors-heading">
+          <h3 id="overview-errors-heading">Collection notices</h3>
+          <div id="overview-errors"></div>
+        </section>
+      </div>
+    </section>
+
+    <section class="view" id="view-topology" aria-labelledby="topology-heading" hidden>
+      <div class="view-heading">
+        <div>
+          <h2 id="topology-heading">Topology</h2>
+          <p class="muted">Node attachments to logical network buses. Guests share Linux bridges; lines are not point-to-point cabling.</p>
+        </div>
+        <div id="topology-meta" class="muted small"></div>
+      </div>
+      <section class="panel topology-panel" aria-labelledby="topology-figure-heading">
+        <h3 id="topology-figure-heading" class="sr-only">Network attachment diagram</h3>
+        <figure class="topology-figure">
+          <div id="topology-svg" class="topology-svg"></div>
+          <figcaption id="topology-caption" class="muted small"></figcaption>
+        </figure>
+        <div id="topology-legend" class="legend" aria-label="Topology legend"></div>
+      </section>
+      <section class="panel" aria-labelledby="topology-attachments-heading">
+        <h3 id="topology-attachments-heading">Attachment matrix</h3>
+        <div id="topology-attachments" class="table-wrap"></div>
+      </section>
+    </section>
+
+    <section class="view" id="view-nodes" aria-labelledby="nodes-heading" hidden>
+      <div class="view-heading">
+        <div>
+          <h2 id="nodes-heading">Nodes</h2>
+          <p class="muted">All nodes in the active roster. Select a row for details.</p>
+        </div>
+        <span id="nodes-count" class="muted small"></span>
+      </div>
+      <section class="panel" aria-labelledby="nodes-filter-heading">
+        <h3 id="nodes-filter-heading" class="sr-only">Node filters</h3>
+        <div class="toolbar">
+          <label class="field grow">
+            <span>Search</span>
+            <input type="search" id="node-search" placeholder="Node, address, or role" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>Tier</span>
+            <select id="tier-filter"><option value="">All tiers</option></select>
+          </label>
+          <label class="field">
+            <span>State</span>
+            <select id="state-filter">
+              <option value="">All states</option>
+              <option value="running">running</option>
+              <option value="paused">paused</option>
+              <option value="stopped">stopped</option>
+              <option value="undefined">undefined</option>
+              <option value="unknown">unknown</option>
+            </select>
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="nodes-table">
+            <caption class="sr-only">Nodes, state, addresses, BMC, console, and fault indicators</caption>
+            <thead>
+              <tr>
+                <th scope="col">Node</th>
+                <th scope="col">Tier</th>
+                <th scope="col">Role</th>
+                <th scope="col">State</th>
+                <th scope="col">OOB IP</th>
+                <th scope="col">BMC</th>
+                <th scope="col">Console</th>
+                <th scope="col">Faults</th>
+              </tr>
+            </thead>
+            <tbody id="nodes-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <section class="view" id="view-faults" aria-labelledby="faults-heading" hidden>
+      <div class="view-heading">
+        <div>
+          <h2 id="faults-heading">Faults</h2>
+          <p class="muted">Observed lab faults only. This page does not inject or reset faults.</p>
+        </div>
+      </div>
+      <div id="faults-list" class="card-list"></div>
+    </section>
+
+    <section class="view" id="view-power" aria-labelledby="power-heading" hidden>
+      <div class="view-heading">
+        <div>
+          <h2 id="power-heading">Power &amp; OT</h2>
+          <p class="muted">Power events are read from the lab event log. This page has no breaker or fencing controls.</p>
+        </div>
+      </div>
+      <div id="power-summary" class="card-grid"></div>
+      <div class="two-column">
+        <section class="panel" aria-labelledby="power-fenced-heading">
+          <h3 id="power-fenced-heading">Fenced targets</h3>
+          <div id="power-fenced"></div>
+        </section>
+        <section class="panel" aria-labelledby="power-daemon-heading">
+          <h3 id="power-daemon-heading">Daemon mode</h3>
+          <div id="power-daemon"></div>
+        </section>
+      </div>
+      <section class="panel" aria-labelledby="power-events-heading">
+        <h3 id="power-events-heading">Recent power events</h3>
+        <div id="power-events" class="timeline"></div>
+      </section>
+    </section>
+
+    <section class="view" id="view-about" aria-labelledby="about-heading" hidden>
+      <div class="view-heading">
+        <div>
+          <h2 id="about-heading">About</h2>
+          <p class="muted">Data sources, contract version, and known limitations.</p>
+        </div>
+      </div>
+      <div id="about-content" class="two-column"></div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <span>Read-only view. No start, stop, reset, fault, BMC, or console actions.</span>
+    <span class="footer-links">
+      <a href="/api/v1/healthz">API health</a>
+      <a href="/api/v1/schema">Snapshot schema</a>
+    </span>
+  </footer>
+
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="drawer" id="node-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-header">
+      <div>
+        <p class="eyebrow">Node detail</p>
+        <h2 id="drawer-title">Node</h2>
+      </div>
+      <button type="button" class="icon-button" id="drawer-close" aria-label="Close node detail">×</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

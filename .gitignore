@@ -1,21 +1,4 @@
-# Per-machine overrides and secrets (never commit)
-config.local.sh
-.env
-
-# Runtime state and payload
-.state/
-overlays/*
-keys/*
-logs/*.log
-master/*.qcow2
-images/*.qcow2
-*.iso
-
-# Generated / temporary files
-*.tmp
-*.swp
-*.iso
-.DS_Store
-
 __pycache__/
 *.pyc
+fixtures/live-*.json
+screenshots/
