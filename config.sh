@@ -117,8 +117,10 @@ BMC_SUSHY_PORT="${BMC_SUSHY_PORT:-8001}"
 BMC_SUSHY_ADDRESS="${BMC_SUSHY_ADDRESS:-127.0.0.1}"
 BMC_SUSHY_SCHEME="${BMC_SUSHY_SCHEME:-http}"
 BMC_USER="${BMC_USER:-admin}"
-# Lab-only disposable credential; override via config.local.sh or BMC_PASS_FILE.
-BMC_PASS="${BMC_PASS:-dc3-lab-admin}"
+# No default password: set BMC_PASS (env/config.local.sh) or, preferred,
+# BMC_PASS_FILE pointing at a 0600 file (e.g. keys/bmc.pass). config_validate
+# fails when neither is set, so a stale literal can never be committed again.
+BMC_PASS="${BMC_PASS:-}"
 BMC_PASS_FILE="${BMC_PASS_FILE:-}"
 BMC_PRIVILEGE="${BMC_PRIVILEGE:-ADMINISTRATOR}"
 BMC_WAIT_SEC="${BMC_WAIT_SEC:-30}"
@@ -148,10 +150,14 @@ VM_DISK_BUS="${VM_DISK_BUS:-virtio}"
 VM_DISK_TARGET="${VM_DISK_TARGET:-vda}"
 VM_NIC_MODEL_LIBVIRT="${VM_NIC_MODEL_LIBVIRT:-virtio}"
 VM_SEED_VOLID="${VM_SEED_VOLID:-cidata}"
+_OVMF_CODE_EXPLICIT="${OVMF_CODE:-}"
+_OVMF_VARS_EXPLICIT="${OVMF_VARS:-}"
 OVMF_CODE="${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"
 OVMF_VARS="${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}"
 
 detect_ovmf() {
+  # An explicit OVMF_CODE (environment/preset) always wins over detection.
+  [[ -n "$_OVMF_CODE_EXPLICIT" ]] && return 0
   local candidates=(
     "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd"
     "/usr/share/OVMF/OVMF_CODE_4M.fd"
@@ -159,7 +165,11 @@ detect_ovmf() {
     "/usr/share/OVMF/OVMF_CODE.secboot.fd"
   )
   for c in "${candidates[@]}"; do
-    [[ -r "$c" ]] && { OVMF_CODE="$c"; OVMF_VARS="${c/CODE/VARS}"; return 0; }
+    if [[ -r "$c" ]]; then
+      OVMF_CODE="$c"
+      [[ -n "$_OVMF_VARS_EXPLICIT" ]] || OVMF_VARS="${c/CODE/VARS}"
+      return 0
+    fi
   done
 }
 detect_ovmf

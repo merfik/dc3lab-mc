@@ -77,6 +77,8 @@ parse_opts() {
       --driver)
         [[ $# -ge 2 ]] || die "--driver requires a value"
         DRIVER_OPT=$2; shift 2 ;;
+      --dry-run)
+        DRY_RUN=true; shift ;;
       --)
         shift; ARGS+=("$@"); break ;;
       -*)

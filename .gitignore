@@ -1,4 +1,34 @@
+# Per-machine overrides and secrets (never commit)
+config.local.sh
+.env
+
+# SSH keys and lab credential stores
+keys/
+.state/
+*.htpasswd
+
+# VM images and disk artifacts
+images/
+overlays/
+master/
+*.qcow2
+
+# Runtime logs, agent sessions and editor junk
+logs/
+session-*.json
+nano.*.save
+.bashrc
+*.tmp
+*.swp
+*.kate-swp
+*.log
+.DS_Store
+
+# Python / tooling artifacts
 __pycache__/
 *.pyc
+.kilo/plans/
+
+# Fixtures with live data and screenshots
 fixtures/live-*.json
 screenshots/
