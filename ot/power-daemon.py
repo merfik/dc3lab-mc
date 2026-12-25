@@ -319,13 +319,24 @@ class IPMIBMCRunner:
             str(target.bmc_port),
             "-U",
             user,
-            "-P",
-            password,
+            # -E reads the secret from IPMI_PASSWORD in the environment:
+            # `-P <password>` would expose it in /proc/<pid>/cmdline to every
+            # local user for the lifetime of the call.
+            "-E",
             "chassis",
             "power",
             action.value,
         ]
-        proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+        env = os.environ.copy()
+        env["IPMI_PASSWORD"] = password
+        proc = subprocess.run(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+            env=env,
+        )
         # Do not log argv, process output, usernames, or passwords.
         print(
             json.dumps(

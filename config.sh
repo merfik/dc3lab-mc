@@ -499,6 +499,15 @@ validate_global() {
   if [[ -z "${BMC_PASS:-}" && -z "${BMC_PASS_FILE:-}" ]]; then
     printf 'ERROR: BMC_PASS or BMC_PASS_FILE must be set\n' >&2; rc=1
   fi
+  # nft/tc mutations run as root and delete/create these tables: require the
+  # lab-scoped prefix so a misconfigured config.local.sh cannot point the
+  # scripts at a real host firewall table (e.g. NFT_TABLE=filter).
+  if [[ ! "${NFT_TABLE:-}" =~ ^dc3?_ ]]; then
+    printf 'ERROR: NFT_TABLE must start with dc3_ or dc_ (got %q)\n' "${NFT_TABLE:-}" >&2; rc=1
+  fi
+  if [[ ! "${NFT_FAULT_TABLE:-}" =~ ^dc3?_ ]]; then
+    printf 'ERROR: NFT_FAULT_TABLE must start with dc3_ or dc_ (got %q)\n' "${NFT_FAULT_TABLE:-}" >&2; rc=1
+  fi
   if ! is_uint "${SMOKE_RETRIES:-}" || (( SMOKE_RETRIES < 1 )); then
     printf 'ERROR: SMOKE_RETRIES must be a positive integer\n' >&2; rc=1
   fi

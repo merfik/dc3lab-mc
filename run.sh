@@ -78,7 +78,8 @@ case "${SUBCMD}" in
         exec python3 "${ROOT}/server/dc3_ui.py" "$@"
         ;;
     control)
-        exec python3 -m control "$@"
+        # -m needs the repo root importable regardless of the caller's cwd.
+        PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}" exec python3 -m control "$@"
         ;;
     lab)
         exec "${ROOT}/lab-manager.sh" "$@"

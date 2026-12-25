@@ -408,9 +408,11 @@ class BMCRunnerTests(unittest.TestCase):
             os.environ["BMC_USER"] = env_user
             os.environ["BMC_PASS"] = secret
             captured_argv: list[list[str]] = []
+            captured_env: list[dict | None] = []
 
             def fake_subprocess_run(argv, **kwargs):
                 captured_argv.append(list(argv))
+                captured_env.append(kwargs.get("env"))
                 return SimpleNamespace(returncode=0, stdout=f"echo {secret}")
 
             old_run = power_daemon.subprocess.run
@@ -425,8 +427,14 @@ class BMCRunnerTests(unittest.TestCase):
                 power_daemon.subprocess.run = old_run
 
             argv = captured_argv[0]
+            env = captured_env[0] or {}
             self.assertEqual(argv[argv.index("-U") + 1], env_user)
-            self.assertEqual(argv[argv.index("-P") + 1], secret)
+            # The secret must travel via IPMI_PASSWORD in the environment
+            # (-E), never via -P in argv (visible in /proc/<pid>/cmdline).
+            self.assertNotIn("-P", argv)
+            self.assertIn("-E", argv)
+            self.assertEqual(env.get("IPMI_PASSWORD"), secret)
+            self.assertNotIn(secret, " ".join(argv))
             self.assertEqual(argv[-3:], ["chassis", "power", "off"])
             printed = stdout.getvalue()
             self.assertNotIn(secret, printed)

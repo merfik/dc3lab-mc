@@ -101,6 +101,33 @@ def require_csrf(handler: BaseHTTPRequestHandler, session: dict[str, Any]) -> No
         raise ControlError(HTTPStatus.FORBIDDEN, "invalid CSRF token")
 
 
+_ACTION_ROLE_RANK = {"operator": 1, "admin": 2}
+
+
+def require_action_role(session: dict[str, Any], aid: Any) -> None:
+    """Enforce an action's declared minimum role against the session role.
+
+    Without this the `role` field on actions is decorative and an admin-only
+    action registered in the future would fail open. Unknown/malformed actions
+    fall through to validate_params, which rejects them with a cleaner error.
+    """
+    if not isinstance(aid, str):
+        return
+    try:
+        required = actions.get_action(aid).get("role", "operator")
+    except actions.ActionError:
+        return
+    have = _ACTION_ROLE_RANK.get(str(session.get("role")), 0)
+    need = _ACTION_ROLE_RANK.get(required, 1)
+    if have < need:
+        audit.append(actor=session.get("username"), action=aid, result="denied",
+                     detail=f"role {session.get('role')!r} below required {required!r}")
+        raise ControlError(
+            HTTPStatus.FORBIDDEN,
+            f"role '{session.get('role')}' may not perform '{required}' actions",
+        )
+
+
 def _security_headers(handler: BaseHTTPRequestHandler) -> None:
     handler.send_header("Content-Security-Policy", CSP)
     handler.send_header("X-Content-Type-Options", "nosniff")
@@ -126,7 +153,15 @@ def _send_error(handler: BaseHTTPRequestHandler, status: HTTPStatus, message: st
 
 
 def _read_body(handler: BaseHTTPRequestHandler) -> bytes:
-    length = int(handler.headers.get("Content-Length", "0") or "0")
+    raw = handler.headers.get("Content-Length", "0") or "0"
+    try:
+        length = int(raw)
+    except ValueError:
+        raise ControlError(HTTPStatus.BAD_REQUEST, "invalid Content-Length")
+    # Negative lengths would pass the size check and make rfile.read() block
+    # until client EOF, pinning a handler thread.
+    if length < 0:
+        raise ControlError(HTTPStatus.BAD_REQUEST, "invalid Content-Length")
     if length > BODY_LIMIT:
         raise ControlError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request body too large")
     return handler.rfile.read(length)
@@ -250,6 +285,9 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         if path.startswith("/api/v1/control/snapshot"):
+            # Topology is sensitive (hosts, IPs, MACs, OOB, BMC ports):
+            # authenticated sessions only. healthz/schema stay open.
+            require_session(self)
             try:
                 snapshot = self._snapshot()
             except Exception as exc:  # noqa: BLE001
@@ -258,6 +296,7 @@ class Handler(BaseHTTPRequestHandler):
             _send_json(self,HTTPStatus.OK, snapshot)
             return
         if path.startswith("/api/v1/control/events"):
+            require_session(self)
             raw_limit = query.get("limit", ["100"])[0]
             try:
                 limit = int(raw_limit)
@@ -476,6 +515,7 @@ class Handler(BaseHTTPRequestHandler):
         params = body.get("params", {})
         if not isinstance(params, dict):
             raise ControlError(HTTPStatus.BAD_REQUEST, "params must be an object")
+        require_action_role(session, aid)
         try:
             snapshot = self._snapshot()
         except Exception as exc:  # noqa: BLE001
@@ -562,6 +602,8 @@ class Handler(BaseHTTPRequestHandler):
             audit.append(actor=session.get("username"), action=aid, result="denied", detail="confirm token expired")
             _send_error(self,HTTPStatus.BAD_REQUEST, "confirm token expired")
             return
+        # Roles can change between preview and execute: re-check.
+        require_action_role(session, aid)
         # Consume the one-time token.
         with auth._lock:
             tokens = getattr(auth, "_confirm_tokens", {})

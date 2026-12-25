@@ -48,8 +48,18 @@ def append(
     with _lock:
         try:
             AUDIT_FILE.parent.mkdir(parents=True, exist_ok=True)
+            # The audit trail holds actor/action detail: keep it (and its
+            # directory) owner-only regardless of the process umask.
+            try:
+                AUDIT_FILE.parent.chmod(0o700)
+            except OSError:
+                pass
             with AUDIT_FILE.open("a", encoding="utf-8") as handle:
                 handle.write(line + "\n")
+            try:
+                AUDIT_FILE.chmod(0o600)
+            except OSError:
+                pass
         except OSError:
             import sys
 

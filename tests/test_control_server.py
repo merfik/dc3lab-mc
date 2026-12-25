@@ -9,13 +9,14 @@ import sys
 import tempfile
 import threading
 import unittest
+from http import HTTPStatus
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "server"))
 
-from control import audit, auth, server  # noqa: E402
+from control import actions, audit, auth, server  # noqa: E402
 
 WATCHDOG_TIMEOUT = 5
 
@@ -129,11 +130,45 @@ class ControlServerTests(unittest.TestCase):
                                         origin=False)
         self.assertEqual(status, 403)
 
-    def test_actions_and_snapshot_require_auth(self) -> None:
+    def test_authed_reads_succeed(self) -> None:
         self.login()
         for path in ("/api/v1/control/actions", "/api/v1/control/jobs", "/api/v1/control/audit"):
             status, _ = self.client.request("GET", path)
             self.assertEqual(status, 200, path)
+
+    def test_sensitive_reads_rejected_unauthenticated(self) -> None:
+        # No session cookie at all: topology-bearing and job/audit endpoints
+        # must refuse with 401 (healthz/schema stay open on purpose).
+        for path in ("/api/v1/control/actions", "/api/v1/control/jobs",
+                     "/api/v1/control/audit", "/api/v1/control/snapshot",
+                     "/api/v1/control/events?limit=10"):
+            status, _ = self.client.request("GET", path)
+            self.assertEqual(status, 401, path)
+        for path in ("/api/v1/control/healthz", "/api/v1/control/schema"):
+            status, _ = self.client.request("GET", path, with_csrf=False)
+            self.assertEqual(status, 200, path)
+
+    def test_action_role_enforcement(self) -> None:
+        # An action declared admin-only must deny an operator session and
+        # allow an admin session. The registry entry is temporary.
+        actions.ACTIONS["__test_admin_action"] = {
+            "label": "test", "description": "test", "risk": "high",
+            "role": "admin", "confirm": True, "params": {},
+            "argv_builder": None,
+        }
+        try:
+            with self.assertRaises(server.ControlError) as ctx:
+                server.require_action_role(
+                    {"username": "op", "role": "operator"}, "__test_admin_action")
+            self.assertEqual(ctx.exception.status, HTTPStatus.FORBIDDEN)
+            # Must not raise for a sufficient role, nor for unknown actions
+            # (those fall through to validate_params).
+            server.require_action_role(
+                {"username": "ad", "role": "admin"}, "__test_admin_action")
+            server.require_action_role(
+                {"username": "op", "role": "operator"}, "__no_such_action")
+        finally:
+            actions.ACTIONS.pop("__test_admin_action", None)
 
     def test_snapshot(self) -> None:
         self.login()
