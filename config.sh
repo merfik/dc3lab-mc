@@ -214,6 +214,28 @@ OT_POWER_LOG="${OT_POWER_LOG:-power-events.log}"
 OT_FUXA_PORT="${OT_FUXA_PORT:-1886}"
 OT_OPENPLC_PORT="${OT_OPENPLC_PORT:-8080}"
 
+# ----------------------------- Fabric defaults -------------------------------
+# Empty roster arrays for non-fabric profiles (base, dc-fabric); fabric
+# profiles (tier3-dc) override them in profile.conf, sourced below. Declared
+# here so cmd_provision's set -u paths never hit unbound variables
+# (bash >= 5.1 errors on ${#unset_array[@]} under set -u).
+FABRIC_MMR_NODES=()
+FABRIC_FW_NODES=()
+FABRIC_SPINE_NODES=()
+FABRIC_LEAF_A_NODES=()
+FABRIC_LEAF_B_NODES=()
+FABRIC_LEAF_NODES=()
+FABRIC_SERVER_NODES=()
+# Associative maps must be DECLARED even when empty: bash >= 5.1 raises
+# "unbound variable" on ${MISSING[$key]:-} for a never-declared associative
+# array under set -u (the :- default does not suppress it).
+declare -A FABRIC_BGP_PEERS=()
+declare -A FABRIC_LEAF_VTEP=()
+declare -A FABRIC_LEAF_SVI_A=()
+declare -A FABRIC_LEAF_SVI_B=()
+declare -A VM_SERVER_VLAN_IP_A=()
+declare -A VM_SERVER_VLAN_IP_B=()
+
 # ------------------------------- Overrides ----------------------------------
 CONFIG_LOCAL="$LAB_ROOT/config.local.sh"
 if [[ -f "$CONFIG_LOCAL" ]]; then
@@ -502,6 +524,18 @@ validate_global() {
   fi
   if [[ -z "${BMC_PASS:-}" && -z "${BMC_PASS_FILE:-}" ]]; then
     printf 'ERROR: BMC_PASS or BMC_PASS_FILE must be set\n' >&2; rc=1
+  fi
+  # IPMI (lanplus) rejects passwords longer than 20 bytes; catch oversized
+  # secrets at validation time instead of at first BMC operation.
+  if [[ -n "${BMC_PASS:-}" && ${#BMC_PASS} -gt 20 ]]; then
+    printf 'ERROR: BMC_PASS exceeds the 20-byte IPMI password limit\n' >&2; rc=1
+  fi
+  if [[ -n "${BMC_PASS_FILE:-}" && -r "${BMC_PASS_FILE:-}" ]]; then
+    local _bp_len
+    _bp_len=$(head -c 64 "${BMC_PASS_FILE}" | tr -d '\r\n' | wc -c)
+    if (( _bp_len > 20 )); then
+      printf 'ERROR: %s content exceeds the 20-byte IPMI password limit\n' "${BMC_PASS_FILE}" >&2; rc=1
+    fi
   fi
   # nft/tc mutations run as root and delete/create these tables: require the
   # lab-scoped prefix so a misconfigured config.local.sh cannot point the

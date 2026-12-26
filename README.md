@@ -153,7 +153,7 @@ Options: `--dry-run` (print planned mutations), `--net <logical_net>`, `--driver
 | Virtualization | KVM (`/dev/kvm`), QEMU, libvirt, `virsh` connectivity to `qemu:///system` |
 | Host tools | `qemu-img`, `qemu-nbd`, `nft`, `tc`, `ip`, `xorriso`, `acl`, `socat`, `curl`, `jq`, `ssh`, `python3`, `ping` |
 | Privileges | Passwordless `sudo -n` for `lab-manager.sh` operations |
-| BMC/consoles | `vbmc` + the **`vbmcd` manager daemon running** (Debian ships no unit — see below), `ipmitool` (IPMI); `sushy-emulator`, `python3-bcrypt` (Redfish); `socat` (console shim) |
+| BMC/consoles | `vbmc` + the **`vbmcd` manager daemon running** (Debian ships no unit — see below), `ipmitool` (IPMI); `sushy-emulator`, `python3-bcrypt` (Redfish); `socat` (console shim). The BMC password (env or `BMC_PASS_FILE`) must be **≤ 20 bytes** — the IPMI lanplus limit; `config_validate` enforces it |
 | Base image | Debian amd64 cloud qcow2 at `master/master.qcow2` or `BUILD_IMAGE_SOURCE` |
 | Capacity | `doctor` checks host against active profile. Default: 4 CPUs, 12 GiB RAM, 2 GiB reserve |
 
@@ -167,8 +167,25 @@ sudo apt-get install -y \
   xorriso acl socat python3-bcrypt ipmitool python3-virtualbmc pipx
 pipx install sushy-tools
 pipx ensurepath
-sudo apt-get install -y shellcheck libxml2-utils  # for full test gate
+sudo apt-get install -y shellcheck libxml2-utils python3-libvirt  # for full test gate + Redfish driver
 ```
+
+`sushy-emulator` runs in an isolated pipx venv that cannot see the system
+`python3-libvirt`; without it the emulator logs "libvirt driver not loaded"
+and every Redfish request fails. Bridge the gap by linking the bindings
+(same CPython minor version → ABI compatible) into the venv:
+
+```bash
+VENV=$(pipx environment --value PIPX_LOCAL_VENVS)/sushy-tools
+PYV=$($VENV/bin/python -c 'import sys; print(f"python{sys.version_info[0]}.{sys.version_info[1]}")')
+DP=/usr/lib/python3/dist-packages
+for f in libvirt.py libvirt_qemu.py "libvirtmod.cpython-${PYV#python}-x86_64-linux-gnu.so" \
+         "libvirtmod_qemu.cpython-${PYV#python}-x86_64-linux-gnu.so"; do
+  sudo ln -sf "$DP/$f" "$VENV/lib/$PYV/site-packages/$f"
+done
+```
+
+Re-run this after any `pipx upgrade sushy-tools` (the venv is recreated).
 
 `python3-virtualbmc` ships `vbmcd` (the manager daemon `vbmc add/start` talk to)
 but no systemd unit. Without it running, `build` fails at BMC registration with
