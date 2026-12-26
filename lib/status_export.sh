@@ -69,7 +69,7 @@ normalize_state() {
 vm_tier_for() {
   local host=$1 tier="${VM_TIER[$1]:-unknown}"
   case "$tier" in
-    mmr|fw|spine|leaf|server|bms) printf '%s' "$tier" ;;
+    mmr|fw|spine|leaf|server|bms|gateway|control|compute|storage) printf '%s' "$tier" ;;
     *) printf 'unknown' ;;
   esac
 }

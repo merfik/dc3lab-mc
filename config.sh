@@ -343,9 +343,13 @@ validate_hosts() {
     seen_host["$host"]=1
 
     role="${VM_ROLE[$host]:-}"
+    # Unified role model: tier3-dc lineages use main|standby|node; the
+    # dc-fabric micro-emulator lineage uses gateway|ctrl-primary|
+    # ctrl-replica|compute|storage. Both vocabularies are valid so either
+    # profile can run from this tree.
     case "$role" in
-      main|standby|node) ;;
-      *) printf 'ERROR: invalid role %q for %s (main|standby|node)\n' "$role" "$host" >&2; rc=1 ;;
+      main|standby|node|gateway|ctrl-primary|ctrl-replica|compute|storage) ;;
+      *) printf 'ERROR: invalid role %q for %s (main|standby|node|gateway|ctrl-primary|ctrl-replica|compute|storage)\n' "$role" "$host" >&2; rc=1 ;;
     esac
 
     case "${VM_BOOT_MODE[$host]:-bios}" in

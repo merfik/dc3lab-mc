@@ -614,7 +614,12 @@ fabric_node_group() {
   for x in ${FABRIC_FW_NODES[@]+"${FABRIC_FW_NODES[@]}"}; do [[ "$x" == "$host" ]] && { echo fw; return; }; done
   for x in ${FABRIC_SPINE_NODES[@]+"${FABRIC_SPINE_NODES[@]}"}; do [[ "$x" == "$host" ]] && { echo spine; return; }; done
   for x in ${FABRIC_LEAF_NODES[@]+"${FABRIC_LEAF_NODES[@]}"}; do [[ "$x" == "$host" ]] && { echo leaf; return; }; done
-  echo server
+  for x in ${FABRIC_SERVER_NODES[@]+"${FABRIC_SERVER_NODES[@]}"}; do [[ "$x" == "$host" ]] && { echo server; return; }; done
+  # Host belongs to no fabric list (non-fabric profiles such as dc-fabric).
+  # "none" keeps cmd_provision's leaf/server env blocks from firing with
+  # unset FABRIC_* arrays - the old "server" fallback made provisioning
+  # abort on ${FABRIC_LEAF_A_NODES[0]:?} for those hosts.
+  echo none
 }
 
 fabric_asn_for_host() {

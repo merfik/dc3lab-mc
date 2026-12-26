@@ -78,7 +78,9 @@ negative_cases=(
   'NET_CIDR[path-a]=10.30.0.0/33'
   'VM_NETS[srv-main-01]="oob,path-a,bogus"'
   'VM_BOOT_MODE[srv-main-01]="floppy"'
-  'VM_ROLE[srv-main-01]="gateway"'
+  # "gateway" is valid since the unified role model (dc-fabric profile);
+  # use a role that is invalid under both vocabularies.
+  'VM_ROLE[srv-main-01]="bogus-role"'
 )
 for case_ in "${negative_cases[@]}"; do
   if bash -c "$load; $case_; config_validate" >/dev/null 2>&1; then
@@ -165,6 +167,27 @@ else
 fi
 count="$(bash -c "set -euo pipefail; ACTIVE_PROFILE=tier3-dc; $load; printf '%s' \"\${#VM_LIST[@]}\"")"
 if [[ "$count" == "12" ]]; then ok "tier3-dc roster size = 12"; else bad "tier3-dc roster size (got $count)"; fi
+
+# 13b. dc-fabric profile loads and validates (unified role model: the
+# gateway/ctrl-*/compute/storage vocabulary must pass alongside main|standby|node).
+if bash -c "set -euo pipefail; ACTIVE_PROFILE=dc-fabric; $load; config_validate" >/dev/null 2>&1; then
+  ok "dc-fabric profile validates"
+else
+  bad "dc-fabric profile validates"
+fi
+count="$(bash -c "set -euo pipefail; ACTIVE_PROFILE=dc-fabric; $load; printf '%s' \"\${#VM_LIST[@]}\"")"
+if [[ "$count" == "8" ]]; then ok "dc-fabric roster size = 8"; else bad "dc-fabric roster size (got $count)"; fi
+if bash -c "set -euo pipefail; ACTIVE_PROFILE=dc-fabric; $load; config_validate" 2>&1 | grep -q 'invalid role'; then
+  bad "dc-fabric roles rejected by validation"
+else
+  ok "dc-fabric roles accepted (unified model)"
+fi
+# topology replacement: dc-fabric networks must not leak tier3 bridges
+if bash -c "set -euo pipefail; ACTIVE_PROFILE=dc-fabric; $load; printf '%s' \"\${NET_BRIDGE[fabric]:-}\"" | grep -q '^br-dc-fab$'; then
+  ok "dc-fabric topology replaces tier3 defaults"
+else
+  bad "dc-fabric topology replacement"
+fi
 
 # 14. Operational scripts contain no literal lab hostnames or IPs; values live
 # in config.sh / the active profile. Comments, docs, and tests are excluded.
