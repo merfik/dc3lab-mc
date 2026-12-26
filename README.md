@@ -153,7 +153,7 @@ Options: `--dry-run` (print planned mutations), `--net <logical_net>`, `--driver
 | Virtualization | KVM (`/dev/kvm`), QEMU, libvirt, `virsh` connectivity to `qemu:///system` |
 | Host tools | `qemu-img`, `qemu-nbd`, `nft`, `tc`, `ip`, `xorriso`, `acl`, `socat`, `curl`, `jq`, `ssh`, `python3`, `ping` |
 | Privileges | Passwordless `sudo -n` for `lab-manager.sh` operations |
-| BMC/consoles | `vbmc`, `ipmitool` (IPMI); `sushy-emulator`, `python3-bcrypt` (Redfish); `socat` (console shim) |
+| BMC/consoles | `vbmc` + the **`vbmcd` manager daemon running** (Debian ships no unit — see below), `ipmitool` (IPMI); `sushy-emulator`, `python3-bcrypt` (Redfish); `socat` (console shim) |
 | Base image | Debian amd64 cloud qcow2 at `master/master.qcow2` or `BUILD_IMAGE_SOURCE` |
 | Capacity | `doctor` checks host against active profile. Default: 4 CPUs, 12 GiB RAM, 2 GiB reserve |
 
@@ -169,6 +169,34 @@ pipx install sushy-tools
 pipx ensurepath
 sudo apt-get install -y shellcheck libxml2-utils  # for full test gate
 ```
+
+`python3-virtualbmc` ships `vbmcd` (the manager daemon `vbmc add/start` talk to)
+but no systemd unit. Without it running, `build` fails at BMC registration with
+"Failed to connect to the vbmcd server". Create a unit that runs it as the
+lab user (the vbmc client and vbmcd must share the same home/config paths):
+
+```bash
+sudo tee /etc/systemd/system/vbmcd.service >/dev/null <<'EOF'
+[Unit]
+Description=VirtualBMC manager daemon (lab BMC emulation)
+After=network.target libvirtd.service
+Wants=libvirtd.service
+
+[Service]
+User=<lab-user>
+ExecStart=/usr/bin/vbmcd --foreground
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now vbmcd
+```
+
+Direct libvirt access without sudo also requires the lab user in the `libvirt`
+and `kvm` groups: `sudo usermod -aG libvirt,kvm <lab-user>` (re-login after).
 
 ---
 
