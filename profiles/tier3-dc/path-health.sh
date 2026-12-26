@@ -48,21 +48,22 @@ main() {
   local rec_n="${FABRIC_SERVER_HEALTH_RECOVERS:-3}"
   local a_ip="${FABRIC_SERVER_IP_A:-}" b_ip="${FABRIC_SERVER_IP_B:-}"
   local a_gw="${FABRIC_SERVER_GW_A:-}" b_gw="${FABRIC_SERVER_GW_B:-}"
-  local a_vlan="${FABRIC_VLAN_SERVER_A:-110}" b_vlan="${FABRIC_VLAN_SERVER_B:-120}"
   local a_metric="${FABRIC_SERVER_DEFAULT_METRIC_A:-100}" b_metric="${FABRIC_SERVER_DEFAULT_METRIC_B:-200}"
-  local a_parent="" b_parent="" a_dev="" b_dev=""
+  local a_dev="" b_dev=""
   local a_fail=0 a_ok=0 b_fail=0 b_ok=0
-
-  if [[ -n "$a_ip" && -n "${FABRIC_PATH_A_IP:-}" ]]; then
-    a_parent="$(parent_for_ip "${FABRIC_PATH_A_IP}")"; a_dev="${a_parent}.${a_vlan}"
-  fi
-  if [[ -n "$b_ip" && -n "${FABRIC_PATH_B_IP:-}" ]]; then
-    b_parent="$(parent_for_ip "${FABRIC_PATH_B_IP}")"; b_dev="${b_parent}.${b_vlan}"
-  fi
 
   local oob_metric="${FABRIC_OOB_DEFAULT_METRIC:-1000}"
   while true; do
     enforce_oob_metric "$oob_metric"
+    # Derive the path devices from the server's own VLAN addresses on
+    # every poll. The VLAN child carries the server IP, so this keeps
+    # working when the parent NIC gets reconfigured, and - unlike
+    # resolving "<parent>.<vlan>" once at service start - never probes
+    # a bogus "."-prefixed device when parent resolution comes up empty
+    # (observed: a networkd re-sync flushed the parent addresses while
+    # this service was starting, wedging it for the whole run).
+    if [[ -n "$a_ip" ]]; then a_dev="$(parent_for_ip "$a_ip")"; else a_dev=""; fi
+    if [[ -n "$b_ip" ]]; then b_dev="$(parent_for_ip "$b_ip")"; else b_dev=""; fi
     if [[ -n "$a_dev" && -n "$a_gw" ]]; then
       if probe "$a_gw" "$a_dev"; then
         a_ok=$((a_ok+1)); a_fail=0

@@ -88,11 +88,21 @@ ensure_addr() {
 # The baked image ships a netplan catch-all (match: en*, DHCP) whose
 # generated networkd config (priority 10-) takes ownership of freshly
 # appeared ens*.1xx subinterfaces and flushes addresses added outside
-# networkd - a race that silently drops server VLAN IPs (observed on
-# srv-standby-01: ens4.120 came up address-less seconds after the
-# helper added it). Declaring the address in a 05- .network file makes
-# networkd the owner instead of the adversary: it wins the priority
-# tie-break over netplan's 10- files and the address survives reconfig.
+# networkd - a race that silently drops server VLAN IPs (observed: a
+# VLAN subinterface came up address-less seconds after the helper added
+# the address). Declaring the address in a 05- .network file makes
+# networkd the owner at its next start (i.e. reboot): the file wins the
+# priority tie-break over netplan's 10- files, so networkd applies the
+# correct address itself instead of flushing it.
+#
+# Deliberately NO `networkctl reload`/`reconfigure` here: a reload makes
+# networkd re-sync every link, which flushes the static addresses on the
+# parent path NICs - those are managed by ifupdown via cloud-init's
+# /etc/network/interfaces.d/50-cloud-init, and a re-sync drops them with
+# no DHCP server on the path networks to replace them (this broke parent
+# resolution in dc3-fabric-net on all four server hosts). Until the next
+# reboot the address is applied directly by the caller (ensure_addr) and
+# nothing reconfigures the link afterwards, so it sticks.
 ensure_networkd_addr() {
   local dev=$1 cidr=$2 mtu=${3:-1450}
   local f="/etc/systemd/network/05-dc3-${dev}.network"
@@ -106,8 +116,20 @@ MTUBytes=${mtu}
 [Address]
 Address=${cidr}
 EOF
-  networkctl reload >/dev/null 2>&1 || true
-  networkctl reconfigure "$dev" >/dev/null 2>&1 || true
+}
+
+# Self-heal parent path addresses. The parent NICs carry static path IPs
+# applied by ifupdown at boot; any networkd re-sync (reload, restart,
+# netplan apply, manual networkctl) flushes them and nothing re-adds
+# them. Restore from fabric.env before resolving VLAN parents so a
+# re-sync can never wedge the fabric unit again.
+restore_path_addr() {
+  local iface=$1 ip=$2
+  [[ -n "$iface" && -n "$ip" ]] || return 0
+  ip link show "$iface" >/dev/null 2>&1 || return 0
+  [[ -n "$(resolve_parent_for_ip "$ip")" ]] && return 0
+  ip -4 addr replace "${ip}/24" dev "$iface"
+  log "restored path address on $iface"
 }
 
 # Zebra owns the VXLAN FDB and flushes foreign all-zero entries when FRR
@@ -250,6 +272,12 @@ apply_server() {
 
   # Relax rp_filter for asymmetric return paths.
   sysctl -q -w net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 >/dev/null || true
+
+  # Make sure the parent NICs still carry their static path IPs before
+  # resolving VLAN parents off them (a networkd re-sync may have flushed
+  # the ifupdown-applied addresses).
+  restore_path_addr "${PATH_A_IFACE:-}" "${FABRIC_PATH_A_IP:-}"
+  restore_path_addr "${PATH_B_IFACE:-}" "${FABRIC_PATH_B_IP:-}"
 
   if [[ -n "$a_ip" && -n "${FABRIC_PATH_A_IP:-}" ]]; then
     parent_a="$(resolve_parent_for_ip "${FABRIC_PATH_A_IP}")"
