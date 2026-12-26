@@ -1,0 +1,13 @@
+# gitleaks allowlist for known false positives and intentional fixtures.
+# Scan with:  gitleaks detect --source . --redact
+# Keep entries narrow (path + rule) so real findings stay visible.
+
+[[allowlists]]
+description = "Redaction test fixture: 'hunter2' is intentionally passed to verify that control-runner output redacts secrets; removing it would defeat the test"
+paths = ['tests/test_control_runner\.py']
+ruleIDs = ['generic-api-key']
+
+[[allowlists]]
+description = "API documentation examples: ephemeral confirm_token samples (5-minute expiry) illustrating the response format, not live credentials"
+paths = ['docs/control-api\.md', 'docs/ui/control-api\.md']
+ruleIDs = ['generic-api-key']
