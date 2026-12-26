@@ -85,6 +85,31 @@ ensure_addr() {
   ip -4 addr replace "$cidr" dev "$dev"
 }
 
+# The baked image ships a netplan catch-all (match: en*, DHCP) whose
+# generated networkd config (priority 10-) takes ownership of freshly
+# appeared ens*.1xx subinterfaces and flushes addresses added outside
+# networkd - a race that silently drops server VLAN IPs (observed on
+# srv-standby-01: ens4.120 came up address-less seconds after the
+# helper added it). Declaring the address in a 05- .network file makes
+# networkd the owner instead of the adversary: it wins the priority
+# tie-break over netplan's 10- files and the address survives reconfig.
+ensure_networkd_addr() {
+  local dev=$1 cidr=$2 mtu=${3:-1450}
+  local f="/etc/systemd/network/05-dc3-${dev}.network"
+  cat > "$f" <<EOF
+[Match]
+Name=${dev}
+
+[Link]
+MTUBytes=${mtu}
+
+[Address]
+Address=${cidr}
+EOF
+  networkctl reload >/dev/null 2>&1 || true
+  networkctl reconfigure "$dev" >/dev/null 2>&1 || true
+}
+
 # Zebra owns the VXLAN FDB and flushes foreign all-zero entries when FRR
 # (re)starts, so this is also invoked from an FRR ExecStartPost hook.
 ensure_bum_fdb() {
@@ -232,6 +257,7 @@ apply_server() {
     dev_a="${parent_a}.${a_vlan}"
     ensure_vlan_link "$parent_a" "$a_vlan" "$dev_a"
     ip link set "$dev_a" mtu "$mtu" up
+    ensure_networkd_addr "$dev_a" "${a_ip}/24" "$mtu"
     ensure_addr "$dev_a" "${a_ip}/24"
   fi
   if [[ -n "$b_ip" && -n "${FABRIC_PATH_B_IP:-}" ]]; then
@@ -240,6 +266,7 @@ apply_server() {
     dev_b="${parent_b}.${b_vlan}"
     ensure_vlan_link "$parent_b" "$b_vlan" "$dev_b"
     ip link set "$dev_b" mtu "$mtu" up
+    ensure_networkd_addr "$dev_b" "${b_ip}/24" "$mtu"
     ensure_addr "$dev_b" "${b_ip}/24"
   fi
 
